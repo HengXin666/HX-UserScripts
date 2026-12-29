@@ -1,0 +1,24 @@
+/* BewlyBewly's theme variables (src/styles/variables.scss, MIT), the ones HX 推荐 reads */
+:root, :host {
+  --bew-theme-color: hsl(195 100% 42%);
+  --bew-theme-color-20: color-mix(in oklab, var(--bew-theme-color), transparent 80%);
+  --bew-theme-color-auto: var(--bew-text-1);
+  --bew-text-auto: white;
+  --bew-text-1: hsl(217 19% 10%);
+  --bew-text-2: hsl(215 19% 24% / 80%);
+  --bew-text-3: hsl(215 19% 28% / 60%);
+  --bew-bg: hsl(0 0% 100%);
+  --bew-elevated: hsl(0 0% 100% / 0.8);
+  --bew-fill-1: rgb(131 131 145 / 15%);
+  --bew-border-color: rgb(131 131 145 / 18%);
+}
+:root.dark, :host(.dark) {
+  --bew-text-auto: black;
+  --bew-text-1: hsl(215 19% 98%);
+  --bew-text-2: hsl(215 19% 90% / 80%);
+  --bew-text-3: hsl(215 19% 82% / 60%);
+  --bew-bg: hsl(230 12% 4%);
+  --bew-elevated: hsl(230 12% 15% / 0.8);
+  --bew-fill-1: rgb(131 131 145 / 15%);
+  --bew-border-color: rgb(131 131 145 / 26%);
+}

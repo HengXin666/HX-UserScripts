@@ -4,8 +4,15 @@ const { JSDOM } = require('jsdom')
 const fs = require('fs')
 const code = fs.readFileSync(process.argv[2], 'utf8')
 
-function makeEnv(url, preset = {}, { allBlocked = false } = {}) {
-  const dom = new JSDOM('<!doctype html><html><head></head><body><div class="bili-header__bar"></div></body></html>', {
+// A BewlyBewly home: open shadow root on #bewly, tabs in header > .home-tabs-inside, the tab page after the header
+const BEWLY_HOME = `<main><header><section><div class="home-tabs-inside"><div data-overlayscrollbars-contents="">
+<button class="tab-activated" data-v-1 px-3><span class="text-center" data-v-1>为你推荐</span></button>
+<button data-v-1 px-3><span class="text-center" data-v-1>关注</span></button></div></div></section></header>
+<div class="bewly-for-you">Bewly 自己的推荐</div></main>`
+
+function makeEnv(url, preset = {}, { allBlocked = false, bewly = false } = {}) {
+  const html = bewly ? '<html class="dark bewly-design">' : '<html>'
+  const dom = new JSDOM(`<!doctype html>${html}<head></head><body><div class="bili-header__bar"></div></body></html>`, {
     url,
     runScripts: 'outside-only',
     pretendToBeVisual: true,
@@ -28,7 +35,7 @@ function makeEnv(url, preset = {}, { allBlocked = false } = {}) {
   const webItem = () => {
     aid++
     return { id: aid, bvid: `BV1xx${aid}`, goto: 'av', title: `网页 ${aid}`, pic: '//i0.hdslb.com/y.jpg', duration: 200, track_id: `t${aid}`,
-      owner: { mid: upOf(aid), name: `UP${aid}` }, stat: { view: 12345 } }
+      owner: { mid: upOf(aid), name: `UP${aid}` }, stat: { view: 12345, danmaku: 678 }, pubdate: Math.floor(Date.now() / 1000) - 3 * 86400 }
   }
   Object.assign(w, {
     GM_getValue: (k, d) => (store.has(k) ? JSON.parse(store.get(k)) : d),
@@ -41,29 +48,45 @@ function makeEnv(url, preset = {}, { allBlocked = false } = {}) {
       calls.push(req.url)
       let data = {}
       if (req.url.includes('/x/v2/feed/index')) data = { items: [appItem({ ad_info: {} }), ...Array.from({ length: 9 }, () => appItem())] }
+      if (req.url.includes('qrcode/auth_code')) data = { auth_code: 'code1' }
+      if (req.url.includes('qrcode/poll')) data = { access_token: 'AK2', mid: 42, expires_in: 86400 }
       setTimeout(() => req.onload({ response: { code: 0, data } }), 5)
     },
     IntersectionObserver: class {
       observe() {}
     },
     matchMedia: () => ({ matches: false, addEventListener() {} }),
+    // Only the page's fetch is wired up, so a request through the sandbox fetch fails the run
+    fetch: async () => {
+      throw new Error('sandbox fetch used')
+    },
+    cloneInto: (obj) => ({ ...obj, cloned: true }),
+  })
+  w.unsafeWindow = {
     fetch: async (u, init) => {
-      calls.push(`${init?.method || 'GET'} ${u} ${init?.body || ''}`)
+      calls.push(`${init?.method || 'GET'} ${u} ${init?.body || ''} credentials=${init?.credentials} cloned=${!!init?.cloned}`)
       let data = {}
-      if (u.includes('/nav')) data = { wbi_img: { img_url: 'https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png', sub_url: 'https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png' } }
+      if (u.includes('/nav')) data = { isLogin: true, uname: '测试账号', wbi_img: { img_url: 'https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png', sub_url: 'https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png' } }
       if (u.includes('feed/rcmd')) data = { item: Array.from({ length: 12 }, webItem) }
       if (u.includes('/popular')) data = { list: Array.from({ length: 20 }, () => ({ ...webItem(), aid, owner: { mid: 7, name: '热门UP' } })) }
       if (u.includes('relation/blacks')) data = { list: [{ mid: 666, uname: '被拉黑的UP', mtime: 1 }], total: 1 }
       if (u.includes('history/cursor')) data = { list: [{ title: 'old', history: { bvid: 'BV17x411w7KC' }, view_at: 1 }], cursor: {} }
-      return { json: async () => ({ code: 0, data }) }
+      return { text: async () => JSON.stringify({ code: 0, data }) }
     },
-  })
+  }
+  if (bewly) {
+    const host = w.document.createElement('div')
+    host.id = 'bewly'
+    host.attachShadow({ mode: 'open' }).innerHTML = BEWLY_HOME
+    w.document.body.append(host)
+  }
   w.TextEncoder = TextEncoder
   w.Element.prototype.getBoundingClientRect = () => ({ top: 5000, bottom: 5000 })
   if (!w.crypto?.getRandomValues) w.crypto = require('crypto').webcrypto
   w.document.hasFocus = () => true
   w.eval(code)
-  return { w, store, calls, root: () => w.document.querySelector('hx-bili-home').shadowRoot }
+  const bewlyRoot = () => w.document.querySelector('#bewly')?.shadowRoot
+  return { w, store, calls, bewlyRoot, root: () => w.document.querySelector('hx-bili-home').shadowRoot }
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -81,6 +104,11 @@ const fast = { pageDelayMs: [0, 0] }
   const cards = root.querySelectorAll('.card')
   check('home renders one filled batch', cards.length >= 12 && cards.length < 24, `cards=${cards.length}`)
   check('blocked UP synced from official blacklist is filtered', ![...cards].some((c) => c.dataset.mid === '666'))
+  check('api.bilibili.com requests go through the page fetch with cookies', home.calls.some((c) => c.includes('feed/rcmd?') && c.includes('credentials=include cloned=true')))
+  check('chip names the logged-in web account', root.querySelector('.chip.accent').textContent === '网页推荐 · 测试账号')
+  const statsText = cards[0].querySelector('.stats').textContent
+  check('card shows views, danmaku and publish time', statsText.includes('1.2万播放') && statsText.includes('678弹幕') && statsText.includes('3天前'), statsText)
+  check('card shows duration on the cover', cards[0].querySelector('.cover .duration').textContent === '3:20')
   check('web feed request is WBI signed with V8 params', home.calls.some((c) => c.includes('feed/rcmd?') && c.includes('feed_version=V8') && c.includes('w_rid=')))
   check('later pages send last_showlist', home.calls.some((c) => c.includes('feed/rcmd?') && /last_showlist=av_\d+/.test(c)))
   cards[0].querySelector('.actions button').click()
@@ -101,7 +129,30 @@ const fast = { pageDelayMs: [0, 0] }
   })
   await sleep(500)
   check('app feed request is signed and carries access_key', app.calls.some((c) => c.includes('/x/v2/feed/index?') && c.includes('access_key=AK') && c.includes('sign=')))
-  check('app chip says account source', app.root().querySelector('.chip.accent').textContent.includes('账号'))
+  check('app chip names the authorized account', app.root().querySelector('.chip.accent').textContent === 'App 推荐 · UID 42')
+
+  // 2b. App source without a key: authorizes with the web login on its own
+  const auto = makeEnv('https://www.bilibili.com/', { 'hxbili2.settings': { ...fast, source: 'app' } })
+  await sleep(500)
+  check('app source exchanges the web login for an access key without a click', auto.calls.some((c) => c.includes('qrcode/auth_code')) && JSON.parse(auto.store.get('hxbili2.auth') || 'null')?.accessKey === 'AK2')
+
+  // 2c. BewlyBewly: HX 推荐 is a home tab, Bewly's own page comes back when its tab is clicked
+  const bw = makeEnv('https://www.bilibili.com/', { 'hxbili2.settings': fast }, { bewly: true })
+  await sleep(1500)
+  const bshadow = bw.bewlyRoot()
+  const hxTab = bshadow.querySelector('button[data-hx-tab]')
+  const feedHost = bshadow.querySelector('hx-bili-feed')
+  const main = bshadow.querySelector('main')
+  check('bewly: HX 推荐 tab added next to Bewly tabs', !!hxTab && hxTab.textContent === 'HX 推荐' && hxTab.hasAttribute('data-v-1'))
+  check('bewly: feed sits inside Bewly main after its header', feedHost?.previousElementSibling?.tagName === 'HEADER' && !feedHost.hidden)
+  check('bewly: no full-page overlay', !bw.root().querySelector('.feed'))
+  check('bewly: autoOpen activates the tab and hides Bewly page', hxTab.classList.contains('tab-activated') && main.hasAttribute('data-hx-feed'))
+  check('bewly: cards render in the tab', feedHost.shadowRoot.querySelectorAll('.card').length >= 12)
+  check('bewly: dark theme follows html.dark', feedHost.classList.contains('hx-dark'))
+  bshadow.querySelectorAll('button:not([data-hx-tab])')[1].click()
+  check('bewly: clicking a Bewly tab hands the page back', !main.hasAttribute('data-hx-feed') && feedHost.hidden && !hxTab.classList.contains('tab-activated'))
+  hxTab.click()
+  check('bewly: clicking HX 推荐 shows the feed again', main.hasAttribute('data-hx-feed') && !feedHost.hidden)
 
   // 3. filters too strict: everything blocked, 热门 tops up and the status says so
   const strict = makeEnv('https://www.bilibili.com/', { 'hxbili2.settings': fast }, { allBlocked: true })
