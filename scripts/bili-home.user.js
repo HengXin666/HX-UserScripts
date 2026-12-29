@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         HX B站首页推荐
 // @namespace    https://github.com/HengXin666/HX-UserScripts
-// @version      1.0.0
-// @description  首页换成自取的 App 推荐流: 过滤后补位不清空, 不感兴趣与拉黑真回到 B 站, 全站记录观看, 防沉迷; 适配 BewlyBewly 与原版首页
+// @version      1.1.0
+// @description  首页换成自取的推荐流: 过滤后补位不清空, 不感兴趣与拉黑真回到 B 站, 全站记录观看, 防沉迷; 在 BewlyBewly 里是首页的一个标签, 原版首页用覆盖层
 // @author       Heng_Xin
 // @match        https://*.bilibili.com/*
 // @run-at       document-idle
@@ -12,6 +12,7 @@
 // @grant        GM_listValues
 // @grant        GM_addValueChangeListener
 // @grant        GM_xmlhttpRequest
+// @grant        unsafeWindow
 // @grant        GM_registerMenuCommand
 // @connect      app.bilibili.com
 // @connect      passport.bilibili.com
@@ -347,7 +348,7 @@ function av2bv(aid) {
 }
 
 // ---- src/bili-home/bili/http.js
-// JSON requests: GM_xmlhttpRequest for app and passport hosts, fetch with cookies for api.bilibili.com
+// JSON requests: GM_xmlhttpRequest for app and passport hosts, the page's own fetch for api.bilibili.com
 
 class BiliError extends Error {
   constructor(code, message) {
@@ -393,9 +394,28 @@ function gmJson({ method = 'GET', url, form, headers = {}, anonymous = false, ti
   })
 }
 
+// The page's fetch sends the same cookies, Origin and Referer as Bilibili's own requests; the sandbox fetch in Firefox does not
+function pageFetch(url, init) {
+  const page = typeof unsafeWindow === 'object' && unsafeWindow ? unsafeWindow : window
+  const opts = { credentials: 'include', ...init }
+  if (opts.body instanceof URLSearchParams) {
+    opts.headers = { 'Content-Type': 'application/x-www-form-urlencoded', ...opts.headers }
+    opts.body = opts.body.toString()
+  }
+  return page.fetch(url, typeof cloneInto === 'function' ? cloneInto(opts, page) : opts)
+}
+
+async function webRaw(url, init = {}) {
+  const res = await pageFetch(url, init)
+  try {
+    return JSON.parse(await res.text())
+  } catch {
+    return null
+  }
+}
+
 async function webJson(url, init = {}) {
-  const res = await fetch(url, { credentials: 'include', ...init })
-  return unwrap(await res.json())
+  return unwrap(await webRaw(url, init))
 }
 
 function cookie(name) {
@@ -444,8 +464,10 @@ function fromAppItem(it) {
     duration: it.player_args?.duration || parseClock(it.cover_right_text),
     owner: { mid: String(it.args?.up_id || ''), name: it.args?.up_name || '' },
     views: it.cover_left_text_1 || '',
+    danmaku: it.cover_left_text_2 || '',
     reason: it.rcmd_reason_style?.text || it.rcmd_reason || '',
     pubdate: 0,
+    since: (it.desc || '').split('·')[1]?.trim() || '',
     url: bvid ? `https://www.bilibili.com/video/${bvid}` : https(it.uri),
     isAd: !!it.ad_info || /ad/.test(it.card_goto || '') || /ad/.test(it.goto || '') || !isVideo || it.can_play === 0,
     dislikeReasons: reasonsOf(it.three_point_v2, 'dislike'),
@@ -457,7 +479,6 @@ function fromAppItem(it) {
 
 function fromWebItem(it) {
   const bvid = it.bvid || ''
-  const fmt = (n) => (n >= 10000 ? `${(n / 10000).toFixed(1)}万` : String(n || 0))
   return {
     id: `av:${it.id}`,
     aid: it.id,
@@ -466,9 +487,11 @@ function fromWebItem(it) {
     cover: https(it.pic),
     duration: it.duration || 0,
     owner: { mid: String(it.owner?.mid || ''), name: it.owner?.name || '' },
-    views: it.stat ? `${fmt(it.stat.view)}播放` : '',
+    views: it.stat?.view ?? '',
+    danmaku: it.stat?.danmaku ?? '',
     reason: it.rcmd_reason?.content || '',
     pubdate: it.pubdate || 0,
+    since: '',
     url: bvid ? `https://www.bilibili.com/video/${bvid}` : https(it.uri),
     isAd: it.goto !== 'av' || !!it.business_info,
     dislikeReasons: [],
@@ -536,14 +559,26 @@ function createAppSource({ accessKey, mid, buvid }) {
   }
 }
 
-let mixinKey = null
+let nav = null
+
+// nav answers -101 when logged out but still carries the WBI keys, so it doubles as the login check
+async function loadNav() {
+  if (nav) return nav
+  const res = await webRaw('https://api.bilibili.com/x/web-interface/nav')
+  const img = res?.data?.wbi_img
+  if (!img) throw new BiliError(res?.code ?? -1, '取不到 WBI 密钥')
+  const name = (u) => u.slice(u.lastIndexOf('/') + 1, u.lastIndexOf('.'))
+  nav = { mixinKey: wbiMixinKey(name(img.img_url), name(img.sub_url)), login: res.data.isLogin ? res.data.uname || '已登录' : '' }
+  return nav
+}
 
 async function wbiKey() {
-  if (mixinKey) return mixinKey
-  const nav = await fetch('https://api.bilibili.com/x/web-interface/nav', { credentials: 'include' }).then((r) => r.json())
-  const name = (u) => u.slice(u.lastIndexOf('/') + 1, u.lastIndexOf('.'))
-  mixinKey = wbiMixinKey(name(nav.data.wbi_img.img_url), name(nav.data.wbi_img.sub_url))
-  return mixinKey
+  return (await loadNav()).mixinKey
+}
+
+// The account name the page's cookies log in as, or '' when they do not
+async function webLogin() {
+  return (await loadNav()).login
 }
 
 function createWebSource() {
@@ -774,6 +809,93 @@ function startWatchRecorder() {
   }
 }
 
+// ---- src/bili-home/ui/bewly.js
+// HX 推荐 as one more tab on BewlyBewly's home page; Bewly keeps its top bar, tabs, dock and other pages
+
+// While our tab is on, Bewly's own tab page is hidden and its highlighted tab looks idle
+const BEWLY_CSS = `
+main[data-hx-feed] > header ~ :not(hx-bili-feed) { display: none !important; }
+main[data-hx-feed] .home-tabs-inside button.tab-activated:not([data-hx-tab]) { background: transparent !important; color: var(--bew-text-2) !important; }
+`
+
+function isBewlyPage() {
+  return !!document.querySelector('#bewly') || document.documentElement.classList.contains('bewly-design')
+}
+
+// Bewly mounts its app in the open shadow root of #bewly; the home tabs live in header > .home-tabs-inside
+function findBewlyHome() {
+  const shadow = document.querySelector('#bewly')?.shadowRoot
+  const tab = shadow?.querySelector('.home-tabs-inside button:not([data-hx-tab])')
+  const header = tab?.closest('header')
+  return header?.parentElement ? { shadow, tab, header, main: header.parentElement } : null
+}
+
+const styled = new WeakSet()
+const watched = new WeakSet()
+
+function addStyle(shadow) {
+  if (styled.has(shadow)) return
+  styled.add(shadow)
+  try {
+    const sheet = new CSSStyleSheet()
+    sheet.replaceSync(BEWLY_CSS)
+    shadow.adoptedStyleSheets = [...shadow.adoptedStyleSheets, sheet]
+  } catch {
+    const style = document.createElement('style')
+    style.textContent = BEWLY_CSS
+    shadow.append(style)
+  }
+}
+
+// host is the detached element that holds the HX feed; attach() is safe to call on every tick
+function createBewlyTab(host, { label, onChange }) {
+  let home = null
+  let button = null
+  let active = false
+
+  function set(on) {
+    active = on
+    host.hidden = !on
+    home?.main.toggleAttribute('data-hx-feed', on)
+    button?.classList.toggle('tab-activated', on)
+    onChange(on)
+  }
+
+  function attach() {
+    const found = findBewlyHome()
+    if (!found) return false
+    if (home?.main === found.main && button?.isConnected && host.isConnected) return true
+    home = found
+    addStyle(found.shadow)
+    found.header.after(host)
+    // A clone keeps Bewly's scoped and attribute styles, so the tab looks native in every Bewly theme
+    button = found.tab.cloneNode(false)
+    button.classList.remove('tab-activated')
+    button.setAttribute('data-hx-tab', '')
+    const text = found.tab.querySelector('span')?.cloneNode(false) || document.createElement('span')
+    text.textContent = label
+    button.append(text)
+    button.addEventListener('click', () => set(true))
+    const bar = found.tab.parentElement
+    bar.append(button)
+    if (!watched.has(bar)) {
+      watched.add(bar)
+      bar.addEventListener(
+        'click',
+        (e) => {
+          const hit = e.target.closest?.('button')
+          if (hit && !hit.hasAttribute('data-hx-tab') && active) set(false)
+        },
+        true,
+      )
+    }
+    set(active)
+    return true
+  }
+
+  return { attach, set, isActive: () => active }
+}
+
 // ---- src/bili-home/ui/tokens.js
 // Generated by tools/sync-hx-ui-tokens.mjs from HX-UI 2.23.0 src/styles/theme.css; do not edit
 
@@ -869,18 +991,27 @@ const TOKENS_CSS = `
 `
 
 // ---- src/bili-home/ui/styles.js
-// Component styles on HX-UI tokens; the accent follows BewlyBewly or Bilibili's own brand variable
+// Component styles on HX-UI tokens; inside BewlyBewly the --hx-bili-* slots take Bewly's theme variables, so text follows its light and dark themes
 
 const STYLES_CSS = `
 :host {
   --hx-bili-accent: var(--bew-theme-color, var(--brand_pink, var(--brand)));
+  --hx-bili-accent-soft: var(--bew-theme-color-20, var(--brand-soft));
+  --hx-bili-fg: var(--bew-text-1, var(--foreground));
+  --hx-bili-fg-2: var(--bew-text-2, var(--muted-foreground));
+  --hx-bili-bg: var(--bew-bg, var(--background));
+  --hx-bili-fill: var(--bew-fill-1, var(--secondary));
+  --hx-bili-border: var(--bew-border-color, var(--border));
+  --hx-bili-on-scrim: var(--primary-foreground);
   --hx-bili-top: 64px;
   all: initial;
   color-scheme: light;
   font: 14px/1.5 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
-  color: var(--foreground);
+  color: var(--hx-bili-fg);
 }
-:host(.hx-dark) { color-scheme: dark; }
+:host(.hx-dark) { color-scheme: dark; --hx-bili-on-scrim: var(--foreground); }
+:host([hidden]) { display: none !important; }
+:host(hx-bili-feed) { display: block; margin-bottom: 24px; }
 * { box-sizing: border-box; }
 button { font: inherit; color: inherit; cursor: pointer; }
 button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--hx-bili-accent); outline-offset: 2px; }
@@ -898,37 +1029,44 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .dock-main { height: 44px; padding: 0 16px 0 12px; border-radius: 999px; box-shadow: var(--shadow-float); }
 .dock-main .ring { width: 22px; height: 22px; }
 
-.feed { position: fixed; inset: var(--hx-bili-top) 0 0 0; z-index: 2147482000; overflow-y: auto; overscroll-behavior: contain; background: var(--background);
+.feed { position: fixed; inset: var(--hx-bili-top) 0 0 0; z-index: 2147482000; overflow-y: auto; overscroll-behavior: contain; background: var(--hx-bili-bg);
   opacity: 1; transform: none; transition: opacity var(--dur-base) var(--ease-out), transform var(--dur-base) var(--ease-out); }
 .feed[hidden] { display: block; opacity: 0; transform: translateY(8px); pointer-events: none; visibility: hidden; }
 .bar { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 8px; padding: 12px 24px;
-  background: var(--background); border-bottom: 1px solid var(--border); }
+  background: var(--hx-bili-bg); border-bottom: 1px solid var(--hx-bili-border); }
+.feed.inline { position: static; overflow: visible; background: transparent; }
+.feed.inline .bar { position: static; padding: 0 0 8px; background: transparent; border: 0; }
+.feed.inline .bar h1 { display: none; }
+.feed.inline .status { padding: 0 0 4px; }
+.feed.inline .grid { padding: 12px 0 0; }
 .bar h1 { margin: 0 8px 0 0; font-size: 16px; font-weight: 650; }
 .chip { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 999px; font-size: 12px;
-  background: var(--secondary); color: var(--muted-foreground); }
-.chip.accent { background: var(--brand-soft); color: var(--hx-bili-accent); }
+  background: var(--hx-bili-fill); color: var(--hx-bili-fg-2); }
+.chip.accent { background: var(--hx-bili-accent-soft); color: var(--hx-bili-fg); }
 .spacer { flex: 1; }
-.status { padding: 8px 24px 0; font-size: 12px; color: var(--muted-foreground); }
+.status { padding: 8px 24px 0; font-size: 12px; color: var(--hx-bili-fg-2); }
 
 .grid { display: grid; gap: 20px 16px; padding: 16px 24px 24px; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
 .card { position: relative; display: flex; flex-direction: column; gap: 8px; min-width: 0; animation: hx-in var(--dur-base) var(--ease-out) both; }
-.cover { position: relative; display: block; aspect-ratio: 16 / 10; border-radius: var(--radius); overflow: hidden; background: var(--muted); }
+.cover { position: relative; display: block; aspect-ratio: 16 / 10; border-radius: var(--radius); overflow: hidden; background: var(--hx-bili-fill); }
 .cover img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform var(--dur-slow) var(--ease-out); }
 .card:hover .cover img { transform: scale(1.03); }
-.cover .meta { position: absolute; inset: auto 0 0 0; display: flex; justify-content: space-between; padding: 16px 10px 6px;
-  font-size: 12px; color: var(--primary-foreground); background: linear-gradient(transparent, var(--hx-overlay-bg)); }
+.cover .duration { position: absolute; right: 8px; bottom: 8px; padding: 1px 6px; border-radius: 6px; font-size: 12px;
+  font-variant-numeric: tabular-nums; background: linear-gradient(var(--hx-overlay-bg) 0 0), var(--hx-overlay-bg); color: var(--hx-bili-on-scrim); }
 .title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin: 0; font-size: 14px; font-weight: 550;
-  color: var(--foreground); text-decoration: none; }
+  color: var(--hx-bili-fg); text-decoration: none; }
 .title:hover { color: var(--hx-bili-accent); }
-.sub { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12px; color: var(--muted-foreground); }
+.sub { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12px; color: var(--hx-bili-fg-2); }
+.stats { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 12px; color: var(--hx-bili-fg-2); font-variant-numeric: tabular-nums; }
 .sub a { color: inherit; text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sub a:hover { color: var(--hx-bili-accent); }
 .actions { position: absolute; top: 8px; right: 8px; display: flex; gap: 6px; opacity: 0; transition: opacity var(--dur-fast) var(--ease-out); }
 .card:hover .actions, .card:focus-within .actions { opacity: 1; }
-.actions .btn { height: 28px; width: 28px; padding: 0; justify-content: center; border: 0; background: var(--hx-overlay-bg); color: var(--primary-foreground); }
+.actions .btn { height: 28px; width: 28px; padding: 0; justify-content: center; border: 0;
+  background: linear-gradient(var(--hx-overlay-bg) 0 0), var(--hx-overlay-bg); color: var(--hx-bili-on-scrim); }
 .card.gone { opacity: .45; }
 .card.gone .cover { filter: grayscale(1); }
-.soft { color: var(--warning); }
+.chip.soft { color: var(--hx-bili-fg); box-shadow: inset 0 0 0 1px var(--warning); }
 
 .menu { position: absolute; top: 40px; right: 8px; z-index: 3; min-width: 180px; padding: 6px; border-radius: var(--radius);
   background: var(--popover); color: var(--popover-foreground); border: 1px solid var(--border); box-shadow: var(--shadow-float); }
@@ -936,11 +1074,11 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .menu button:hover { background: var(--accent); }
 .menu .label { padding: 4px 10px; font-size: 12px; color: var(--muted-foreground); }
 
-.sentinel { display: flex; justify-content: center; padding: 24px; color: var(--muted-foreground); font-size: 13px; }
-.skeleton { aspect-ratio: 16 / 10; border-radius: var(--radius); background: var(--muted); animation: hx-pulse 1.2s var(--ease-in-out) infinite alternate; }
+.sentinel { display: flex; justify-content: center; padding: 24px; color: var(--hx-bili-fg-2); font-size: 13px; }
+.skeleton { aspect-ratio: 16 / 10; border-radius: var(--radius); background: var(--hx-bili-fill); animation: hx-pulse 1.2s var(--ease-in-out) infinite alternate; }
 
 .panel { position: fixed; top: var(--hx-bili-top); right: 0; bottom: 0; z-index: 2147482500; width: min(420px, 100vw); overflow-y: auto;
-  padding: 20px; background: var(--card); border-left: 1px solid var(--border); box-shadow: var(--shadow-float);
+  padding: 20px; background: var(--card); color: var(--card-foreground); border-left: 1px solid var(--border); box-shadow: var(--shadow-float);
   transition: transform var(--dur-base) var(--ease-out); }
 .panel[hidden] { display: block; transform: translateX(105%); visibility: hidden; }
 .panel h2 { margin: 20px 0 8px; font-size: 13px; font-weight: 650; color: var(--muted-foreground); }
@@ -957,7 +1095,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   backdrop-filter: blur(12px); animation: hx-fade var(--dur-base) var(--ease-out) both; }
 .lock.below-bar { inset: var(--hx-bili-top) 0 0 0; }
 .lock .box { width: min(420px, 92vw); padding: 28px; border-radius: calc(var(--radius) + 4px); text-align: center;
-  background: var(--card); box-shadow: var(--shadow-float); }
+  background: var(--card); color: var(--card-foreground); box-shadow: var(--shadow-float); }
 .lock .big { margin: 12px 0; font-size: 40px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--hx-bili-accent); }
 .lock p { margin: 4px 0 16px; color: var(--muted-foreground); }
 
@@ -1013,9 +1151,10 @@ function isDark() {
   return matchMedia('(prefers-color-scheme: dark)').matches
 }
 
-// One host per page; adoptedStyleSheets are not subject to the page's style-src CSP
-function mountRoot() {
-  const host = document.createElement('hx-bili-home')
+// A host with its own shadow root; adoptedStyleSheets are not subject to the page's style-src CSP
+// parent null leaves the host detached for the caller to place
+function mountRoot(tag = 'hx-bili-home', parent = document.documentElement) {
+  const host = document.createElement(tag)
   const root = host.attachShadow({ mode: 'open' })
   const css = TOKENS_CSS + STYLES_CSS
   try {
@@ -1035,7 +1174,7 @@ function mountRoot() {
   new MutationObserver(syncTheme).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', syncTheme)
   setTimeout(syncTheme, 1500)
-  document.documentElement.append(host)
+  parent?.append(host)
   return root
 }
 
@@ -1208,6 +1347,36 @@ function createFeedEngine({ fetchPage, fallbackPage, context, minBatch, maxRound
   return { next, stats }
 }
 
+// ---- src/bili-home/core/format.js
+// Card numbers and dates in the wording Bilibili and BewlyBewly use
+
+function count(n) {
+  if (typeof n === 'string') return n
+  if (!Number.isFinite(n) || n < 0) return ''
+  if (n >= 1e8) return `${(n / 1e8).toFixed(1).replace(/\.0$/, '')}亿`
+  if (n >= 1e4) return `${(n / 1e4).toFixed(1).replace(/\.0$/, '')}万`
+  return String(n)
+}
+
+function timeSince(ms, now = Date.now()) {
+  const sec = Math.max(0, (now - ms) / 1000)
+  if (sec < 60) return '刚刚'
+  if (sec < 3600) return `${Math.floor(sec / 60)}分钟前`
+  if (sec < 86400) return `${Math.floor(sec / 3600)}小时前`
+  if (sec < 30 * 86400) return `${Math.floor(sec / 86400)}天前`
+  const d = new Date(ms)
+  const md = `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  return d.getFullYear() === new Date(now).getFullYear() ? md : `${d.getFullYear()}-${md}`
+}
+
+function duration(sec) {
+  if (!sec) return ''
+  const h = Math.floor(sec / 3600)
+  const m = Math.floor((sec % 3600) / 60)
+  const s = String(sec % 60).padStart(2, '0')
+  return h ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`
+}
+
 // ---- src/bili-home/runtime/actions.js
 // User actions that change both the account and local memory; each returns an undo
 
@@ -1223,6 +1392,23 @@ function buvid() {
 function usableAuth() {
   const auth = read('auth', null)
   return authUsable(auth) ? auth : null
+}
+
+const AUTH_RETRY_MS = 86400000
+
+// App recommendations take the web login as-is: confirm a TV login code with the page's cookies, no QR, no click
+// BewlyBewly's own access_key lives in its extension storage, which userscripts cannot read
+async function autoAuth(now = Date.now()) {
+  const auth = usableAuth()
+  if (auth || !webMid() || read('authOff', false)) return auth
+  if (now - read('authTriedAt', 0) < AUTH_RETRY_MS) return null
+  write('authTriedAt', now)
+  try {
+    write('auth', await authorize(now))
+  } catch (err) {
+    console.warn('[hx-bili] 自动换取 App 授权失败', err)
+  }
+  return usableAuth()
 }
 
 const WEB_REASONS = [
@@ -1302,7 +1488,7 @@ function noteImpressions(items, now = Date.now()) {
 }
 
 // ---- src/bili-home/ui/feed-view.js
-// The HX 推荐 overlay: owns its own grid, so filtering never empties someone else's page
+// The HX 推荐 feed: its own grid, so filtering never empties someone else's page; a Bewly tab or a full-page overlay
 
 const LABELS = Object.fromEntries(RULES.map((r) => [r.id, r.label]))
 
@@ -1311,14 +1497,36 @@ function recentlyWatched(history, days) {
   return Object.keys(history).filter((bvid) => (history[bvid].at || 0) >= since)
 }
 
-function chooseSource(cfg) {
-  const auth = usableAuth()
-  if (cfg.source === 'web' || (cfg.source === 'auto' && !auth)) return { fetchPage: createWebSource(), label: '网页推荐' }
-  const fetchPage = createAppSource({ accessKey: auth?.accessKey || '', mid: auth?.mid || '', buvid: buvid() })
-  return { fetchPage, label: auth ? 'App 推荐 · 账号' : 'App 推荐 · 游客' }
+// Picks the source on the first page, after the App authorization (if any) is in place; the label names the account in use
+function chooseSource(cfg, setLabel) {
+  let fetchPage = null
+  return async () => {
+    if (!fetchPage) {
+      const auth = cfg.source === 'web' ? null : await autoAuth()
+      if (cfg.source === 'web' || (cfg.source === 'auto' && !auth)) {
+        fetchPage = createWebSource()
+        const page = await fetchPage()
+        const login = await webLogin().catch(() => '')
+        setLabel(login ? `网页推荐 · ${login}` : '网页推荐 · 未登录')
+        return page
+      }
+      fetchPage = createAppSource({ accessKey: auth?.accessKey || '', mid: auth?.mid || '', buvid: buvid() })
+      setLabel(auth ? `App 推荐 · UID ${auth.mid}` : 'App 推荐 · 游客')
+    }
+    return fetchPage()
+  }
 }
 
-function createFeedView(root, { openSettings, ready }) {
+function stats(item) {
+  const since = item.pubdate ? timeSince(item.pubdate * 1000) : item.since
+  return [
+    item.views !== '' && h('span', {}, `${count(item.views)}播放`),
+    item.danmaku !== '' && h('span', {}, `${count(item.danmaku)}弹幕`),
+    since && h('time', item.pubdate ? { datetime: new Date(item.pubdate * 1000).toISOString() } : {}, since),
+  ].filter(Boolean)
+}
+
+function createFeedView(root, { openSettings, ready, inline = false }) {
   let engine
   let shown
   let loading = false
@@ -1332,7 +1540,7 @@ function createFeedView(root, { openSettings, ready }) {
   const sentinel = h('div', { class: 'sentinel' })
   const panel = h(
     'section',
-    { class: 'feed', hidden: true, 'aria-label': 'HX 推荐' },
+    { class: inline ? 'feed inline' : 'feed', hidden: true, 'aria-label': 'HX 推荐' },
     h(
       'div',
       { class: 'bar' },
@@ -1341,7 +1549,8 @@ function createFeedView(root, { openSettings, ready }) {
       h('span', { class: 'spacer' }),
       h('button', { class: 'btn ghost', onclick: () => refresh(), title: '换一批' }, icon('refresh'), '换一批'),
       h('button', { class: 'btn ghost icon-btn', onclick: () => openSettings(), title: '设置', 'aria-label': '设置' }, icon('gear')),
-      h('button', { class: 'btn ghost icon-btn', onclick: () => close(), title: '收起, 回到原首页', 'aria-label': '收起' }, icon('x')),
+      !inline &&
+        h('button', { class: 'btn ghost icon-btn', onclick: () => close(), title: '收起, 回到原首页', 'aria-label': '收起' }, icon('x')),
     ),
     status,
     grid,
@@ -1350,7 +1559,7 @@ function createFeedView(root, { openSettings, ready }) {
   root.append(panel)
 
   new IntersectionObserver((entries) => entries.some((e) => e.isIntersecting) && !failed && loadMore(), {
-    root: panel,
+    root: inline ? null : panel,
     rootMargin: '600px',
   }).observe(sentinel)
   sentinel.addEventListener('click', () => failed && ((failed = false), loadMore()))
@@ -1368,13 +1577,12 @@ function createFeedView(root, { openSettings, ready }) {
 
   function refresh() {
     const cfg = settings()
-    const src = chooseSource(cfg)
-    chip.textContent = src.label
+    chip.textContent = cfg.source === 'web' ? '网页推荐' : 'App 推荐'
     shown = new Set()
     refilled = 0
     const [lo, hi] = cfg.pageDelayMs
     engine = createFeedEngine({
-      fetchPage: src.fetchPage,
+      fetchPage: chooseSource(cfg, (label) => (chip.textContent = label)),
       fallbackPage: createFallbackSource(),
       context,
       minBatch: cfg.minBatch,
@@ -1441,7 +1649,6 @@ function createFeedView(root, { openSettings, ready }) {
 
   function card(item) {
     const target = settings().openInNewTab ? '_blank' : '_self'
-    const dur = item.duration ? `${Math.floor(item.duration / 60)}:${String(item.duration % 60).padStart(2, '0')}` : ''
     const el = h(
       'article',
       { class: 'card', 'data-id': item.id, 'data-mid': item.owner.mid },
@@ -1449,7 +1656,7 @@ function createFeedView(root, { openSettings, ready }) {
         'a',
         { class: 'cover', href: item.url, target, rel: 'noopener', tabindex: -1 },
         h('img', { src: `${item.cover}@480w_300h_1c.webp`, alt: '', loading: 'lazy' }),
-        h('span', { class: 'meta' }, h('span', {}, item.views), h('span', {}, dur)),
+        item.duration > 0 && h('span', { class: 'duration' }, duration(item.duration)),
       ),
       h('a', { class: 'title', href: item.url, target, rel: 'noopener', title: item.title }, item.title),
       h(
@@ -1460,6 +1667,7 @@ function createFeedView(root, { openSettings, ready }) {
         item.fallback && h('span', { class: 'chip soft', title: '过滤过狠, 用热门补位' }, '热门补位'),
         h('a', { href: `https://space.bilibili.com/${item.owner.mid}`, target: '_blank', rel: 'noopener' }, item.owner.name),
       ),
+      h('div', { class: 'stats' }, stats(item)),
     )
     const actions = h(
       'div',
@@ -1710,12 +1918,13 @@ function createSettingsView(root, { onFeedChange, usageText }) {
       ? `已授权 (UID ${auth.mid}), 到 ${new Date(auth.expiresAt).toLocaleDateString()} 过期`
       : saved
         ? '授权已过期或与当前登录账号不一致'
-        : '未授权: App 推荐只能拿游客内容, 不感兴趣也传不回去'
+        : '未授权: 选 App 推荐时会用当前网页登录自动换取'
     const btn = h('button', { class: 'btn primary' }, auth ? '重新授权' : '一键授权')
     btn.addEventListener('click', async () => {
       btn.disabled = true
       try {
         write('auth', await authorize())
+        remove('authOff')
         toast(root, '授权成功, 已切到账号推荐')
         onFeedChange()
       } catch (err) {
@@ -1729,9 +1938,18 @@ function createSettingsView(root, { onFeedChange, usageText }) {
         'div',
         { class: 'row' },
         btn,
-        saved && h('button', { class: 'btn ghost danger', onclick: () => (remove('auth'), onFeedChange(), render()) }, '撤销授权'),
+        saved &&
+          h(
+            'button',
+            { class: 'btn ghost danger', onclick: () => (remove('auth'), write('authOff', true), onFeedChange(), render()) },
+            '撤销授权',
+          ),
       ),
-      h('p', { class: 'hint' }, '用网页登录态确认一个 TV 登录码换取 access_key, 不用扫码; B 站账号安全页会多一条 TV 端登录记录'),
+      h(
+        'p',
+        { class: 'hint' },
+        '用网页登录态确认一个 TV 登录码换取 access_key, 不用扫码也不用点; B 站账号安全页会多一条 TV 端登录记录. BewlyBewly 的授权存在扩展自己的存储里, 油猴脚本读不到; 撤销后不再自动换取',
+      ),
     ]
   }
 
@@ -1790,7 +2008,7 @@ function createSettingsView(root, { onFeedChange, usageText }) {
       ),
       h('h2', {}, '推荐源'),
       h('label', { class: 'row' }, h('span', {}, '来源'), source),
-      h('p', { class: 'hint' }, '默认网页推荐 (首页同款, 不感兴趣与不想看此 UP 直接回给 B 站); App 推荐可选, 要先授权'),
+      h('p', { class: 'hint' }, '默认网页推荐 (首页同款, 用页面自己的登录 cookie, 不感兴趣与不想看此 UP 直接回给 B 站); App 推荐可选'),
       ...authSection(),
       h('h2', {}, '过滤与补位'),
       ...cfgField('每批至少', 'minBatch', '过滤后不够就继续拉, 还不够就用软规则 (看过, 反复推过, 时长) 淘汰的补上'),
@@ -1843,6 +2061,9 @@ function createSettingsView(root, { onFeedChange, usageText }) {
 // ---- src/bili-home/main.js
 // Entry: classify the page, then start the recorder, the guard and, on the home page, HX 推荐
 
+// How long to wait for BewlyBewly's home tabs before falling back to the overlay
+const BEWLY_WAIT_MS = 6000
+
 function main() {
   if (window.top !== window) return
   const root = mountRoot()
@@ -1850,40 +2071,69 @@ function main() {
   // The first batch waits briefly for the blacklist and history sync so it is filtered with them
   const synced = syncAccount().catch(() => {})
   const ready = Promise.race([synced, new Promise((r) => setTimeout(r, 2500))])
+  const startedAt = Date.now()
 
   let feed = null
+  let tab = null
   let dock = null
   let page = null
   const guard = createGuard(root, {
     isHome: () => page === 'home',
     onVerdict: (v, s) => {
       dock?.update(v, s)
-      if (v.state === 'done') feed?.close()
+      if (v.state === 'done') show(false)
     },
   })
   const settingsView = createSettingsView(root, { onFeedChange: () => feed?.refresh(), usageText: () => guard.usageText() })
   GM_registerMenuCommand('HX 推荐: 设置', () => settingsView.open())
 
-  const onRoute = () => {
-    const next = classify(location.href)
-    if (next === page) return
-    page = next
-    guard.refresh()
-    if (page === 'home') {
-      feed ||= createFeedView(root, { openSettings: () => settingsView.open(), ready })
-      dock ||= createDock(root, { onToggle: () => guard.verdict().state !== 'done' && feed.toggle() })
-      dock.setVisible(true)
-      dock.update(guard.verdict(), guard.summary())
-      if (settings().autoOpen && guard.verdict().state !== 'done') feed.open()
-    } else {
-      feed?.close()
-      dock?.setVisible(false)
+  function show(on) {
+    if (on && guard.verdict().state === 'done') return
+    if (tab) tab.set(on)
+    else if (on) feed?.open()
+    else feed?.close()
+  }
+
+  const isOpen = () => (tab ? tab.isActive() : !!feed?.isOpen())
+  const feedOpts = { openSettings: () => settingsView.open(), ready }
+
+  // On BewlyBewly the feed becomes a home tab; elsewhere (or when Bewly keeps the original homepage) it is an overlay
+  let wantOpen = false
+  function ensureFeed() {
+    if (!feed) {
+      if (findBewlyHome()) {
+        const inner = mountRoot('hx-bili-feed', null)
+        inner.host.hidden = true
+        feed = createFeedView(inner, { ...feedOpts, inline: true })
+        tab = createBewlyTab(inner.host, { label: 'HX 推荐', onChange: (on) => (on ? feed.open() : feed.close()) })
+      } else if (isBewlyPage() && Date.now() - startedAt < BEWLY_WAIT_MS) return
+      else feed = createFeedView(root, feedOpts)
+    }
+    if (tab && !tab.attach()) return
+    if (wantOpen) {
+      wantOpen = false
+      show(true)
     }
   }
+
+  const onRoute = () => {
+    const next = classify(location.href)
+    if (next !== page) {
+      page = next
+      guard.refresh()
+      if (page === 'home') {
+        dock ||= createDock(root, { onToggle: () => show(!isOpen()) })
+        dock.update(guard.verdict(), guard.summary())
+        wantOpen = settings().autoOpen
+      } else show(false)
+      dock?.setVisible(page === 'home')
+    }
+    if (page === 'home') ensureFeed()
+  }
   onRoute()
-  // BewlyBewly switches its pages with pushState and ?page=, without a reload
+  // BewlyBewly switches its pages with pushState and ?page=, without a reload, and mounts its home tabs late
   setInterval(onRoute, 1000)
-  GM_registerMenuCommand('HX 推荐: 展开或收起', () => feed?.toggle())
+  GM_registerMenuCommand('HX 推荐: 展开或收起', () => show(!isOpen()))
 }
 
 main()

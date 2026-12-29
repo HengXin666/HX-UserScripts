@@ -1,7 +1,7 @@
 // Recommendation sources normalized to FeedItem; the app source mirrors PiliPlus's phone request
 
 import { appSign, av2bv, wbiMixinKey, wbiSign } from './sign.js'
-import { gmJson, webJson } from './http.js'
+import { BiliError, gmJson, webJson, webRaw } from './http.js'
 
 export const APP_UA =
   'Mozilla/5.0 BiliDroid/2.0.1 (bbcallen@gmail.com) os/android model/android_hd mobi_app/android_hd build/2001100 channel/master innerVer/2001100 osVer/15 network/2'
@@ -33,8 +33,10 @@ export function fromAppItem(it) {
     duration: it.player_args?.duration || parseClock(it.cover_right_text),
     owner: { mid: String(it.args?.up_id || ''), name: it.args?.up_name || '' },
     views: it.cover_left_text_1 || '',
+    danmaku: it.cover_left_text_2 || '',
     reason: it.rcmd_reason_style?.text || it.rcmd_reason || '',
     pubdate: 0,
+    since: (it.desc || '').split('·')[1]?.trim() || '',
     url: bvid ? `https://www.bilibili.com/video/${bvid}` : https(it.uri),
     isAd: !!it.ad_info || /ad/.test(it.card_goto || '') || /ad/.test(it.goto || '') || !isVideo || it.can_play === 0,
     dislikeReasons: reasonsOf(it.three_point_v2, 'dislike'),
@@ -46,7 +48,6 @@ export function fromAppItem(it) {
 
 export function fromWebItem(it) {
   const bvid = it.bvid || ''
-  const fmt = (n) => (n >= 10000 ? `${(n / 10000).toFixed(1)}万` : String(n || 0))
   return {
     id: `av:${it.id}`,
     aid: it.id,
@@ -55,9 +56,11 @@ export function fromWebItem(it) {
     cover: https(it.pic),
     duration: it.duration || 0,
     owner: { mid: String(it.owner?.mid || ''), name: it.owner?.name || '' },
-    views: it.stat ? `${fmt(it.stat.view)}播放` : '',
+    views: it.stat?.view ?? '',
+    danmaku: it.stat?.danmaku ?? '',
     reason: it.rcmd_reason?.content || '',
     pubdate: it.pubdate || 0,
+    since: '',
     url: bvid ? `https://www.bilibili.com/video/${bvid}` : https(it.uri),
     isAd: it.goto !== 'av' || !!it.business_info,
     dislikeReasons: [],
@@ -125,14 +128,26 @@ export function createAppSource({ accessKey, mid, buvid }) {
   }
 }
 
-let mixinKey = null
+let nav = null
+
+// nav answers -101 when logged out but still carries the WBI keys, so it doubles as the login check
+async function loadNav() {
+  if (nav) return nav
+  const res = await webRaw('https://api.bilibili.com/x/web-interface/nav')
+  const img = res?.data?.wbi_img
+  if (!img) throw new BiliError(res?.code ?? -1, '取不到 WBI 密钥')
+  const name = (u) => u.slice(u.lastIndexOf('/') + 1, u.lastIndexOf('.'))
+  nav = { mixinKey: wbiMixinKey(name(img.img_url), name(img.sub_url)), login: res.data.isLogin ? res.data.uname || '已登录' : '' }
+  return nav
+}
 
 export async function wbiKey() {
-  if (mixinKey) return mixinKey
-  const nav = await fetch('https://api.bilibili.com/x/web-interface/nav', { credentials: 'include' }).then((r) => r.json())
-  const name = (u) => u.slice(u.lastIndexOf('/') + 1, u.lastIndexOf('.'))
-  mixinKey = wbiMixinKey(name(nav.data.wbi_img.img_url), name(nav.data.wbi_img.sub_url))
-  return mixinKey
+  return (await loadNav()).mixinKey
+}
+
+// The account name the page's cookies log in as, or '' when they do not
+export async function webLogin() {
+  return (await loadNav()).login
 }
 
 export function createWebSource() {

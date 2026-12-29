@@ -2,7 +2,7 @@
 
 <p align="center">
   <a href="https://github.com/HengXin666/HX-UserScripts/actions/workflows/check.yml"><img src="https://img.shields.io/github/actions/workflow/status/HengXin666/HX-UserScripts/check.yml?style=flat-square&label=check&color=fb7299" alt="check"></a>
-  <img src="https://img.shields.io/badge/bili--home-v1.0.0-00aeec?style=flat-square" alt="bili-home v1.0.0">
+  <img src="https://img.shields.io/badge/bili--home-v1.1.0-00aeec?style=flat-square" alt="bili-home v1.1.0">
   <img src="https://img.shields.io/badge/Tampermonkey-Firefox%20%C2%B7%20Chrome-bc8cff?style=flat-square" alt="Tampermonkey">
   <img src="https://img.shields.io/badge/JavaScript-ES2022-f7df1e?style=flat-square&logo=javascript&logoColor=black" alt="JavaScript">
   <img src="https://img.shields.io/badge/license-MIT-fb7299?style=flat-square" alt="MIT">
@@ -11,8 +11,8 @@
 <p align="center"><b>B 站首页推荐自己拉, 过滤再狠也不会刷成空白</b><br>补位不清空 · 不感兴趣和不想看此 UP 真回到 B 站 · 全站记录 · 到点就锁</p>
 
 <p align="center">
-  <img src="docs/assets/shots/feed-light.jpg" width="49%" alt="HX 推荐亮色: 一屏 15 张卡片, 顶部显示网页推荐来源 (模拟数据)">
-  <img src="docs/assets/shots/feed-dark.jpg" width="49%" alt="HX 推荐暗色: 跟随页面暗色, 同一批卡片 (模拟数据)">
+  <img src="docs/assets/shots/bewly-light.jpg" width="49%" alt="BewlyBewly 亮色首页里的 HX 推荐标签: 卡片显示播放, 弹幕, 发布时间 (模拟数据)">
+  <img src="docs/assets/shots/bewly-dark.jpg" width="49%" alt="BewlyBewly 暗色首页里的 HX 推荐标签: 文字跟随 Bewly 暗色 (模拟数据)">
 </p>
 
 ---
@@ -21,7 +21,7 @@
 
 | 脚本 | 作用 | 安装 |
 | --- | --- | --- |
-| B 站首页推荐 (bili-home) | 首页开一个 "HX 推荐" 视图: 自己拉首页推荐 (可选 App 推荐), 在数据层过滤并补位, 不感兴趣与不想看此 UP 上报 B 站; 所有 B 站页面记录观看并做防沉迷; 适配 BewlyBewly 与原版首页 | [安装](https://raw.githubusercontent.com/HengXin666/HX-UserScripts/main/scripts/bili-home.user.js) |
+| B 站首页推荐 (bili-home) | 首页开一个 "HX 推荐": 自己拉首页推荐 (可选 App 推荐), 在数据层过滤并补位, 卡片带播放, 弹幕, 发布时间, 不感兴趣与不想看此 UP 上报 B 站; 所有 B 站页面记录观看并做防沉迷; 在 BewlyBewly 里是首页的一个标签, 原版首页是覆盖层 | [安装](https://raw.githubusercontent.com/HengXin666/HX-UserScripts/main/scripts/bili-home.user.js) |
 | GitHub 图片本页放大 | issue / PR / 评论里的图片 (含 SVG) 点击后在本页弹层打开: 滚轮缩放, 拖动平移, 双击适应窗口, `1` 原始大小, Esc 或点空白关闭; 按住 Ctrl / Shift 点照旧开新标签 | [安装](https://raw.githubusercontent.com/HengXin666/HX-UserScripts/main/scripts/github-image-lightbox.user.js) |
 
 ## 为什么重做 B 站首页脚本
@@ -55,7 +55,7 @@ App 推荐 (`app.bilibili.com/x/v2/feed/index`, access_key + 固定 buvid, `mobi
 1. **推荐源**: 默认网页推荐 `wbi/index/top/feed/rcmd` (WBI 签名, 参数照 BewlyCat: `feed_version=V8`, `fresh_idx` 与 `brush` 递增, 带上一批 `last_showlist`); 可选 App 推荐
 2. **规则表**: 硬规则 (广告和非视频, 拉黑的 UP, 不感兴趣, 关键词, 本页已出现) 永不放行; 软规则 (7 天内看过, 反复推过, 时长) 只在不够时放行
 3. **补位**: 一批没凑够 "每批至少" 就在后台继续翻页, 每批最多 6 页, 页间随机等 0.3 到 0.9 秒; 还不够先用软规则淘汰的补, 再不够用热门补, 并提示过滤过狠; 补位的卡片标黄
-4. **HX 推荐**: 自己的 shadow DOM 网格盖在首页内容区上, 一键收起回到 Bewly 或原版首页; 滚到底继续加载, 删掉卡片后少于一批会自动补
+4. **HX 推荐**: 装了 BewlyBewly 时是它首页标签栏里的一个标签, 网格插在标签栏下面, 颜色取 Bewly 的 `--bew-*` 变量跟随它的深浅色, 点 Bewly 自己的标签就还原; 原版首页 (或 Bewly 关了首页接管) 时是盖在内容区上的覆盖层. 网页接口用页面自己的 `fetch` 发, 和 B 站自己的请求带同一份登录 cookie. 滚到底继续加载, 删掉卡片后少于一批会自动补
 5. **反馈**: 先调接口再移除卡片; 不感兴趣走首页的 `feedback/dislike` (App 推荐时走 App 的 `x/feed/dislike`, 带它给的理由); 不想看此 UP 再调 `x/relation/modify act=5` 进 B 站黑名单; 接口失败也在本地记住; 每 30 分钟同步官方黑名单和观看历史, 在别处拉黑或在手机上看过的也算. 观看上报交给 B 站播放器自己做, 脚本不重复补报
 
 ## 特性
@@ -76,18 +76,18 @@ App 推荐 (`app.bilibili.com/x/v2/feed/index`, access_key + 固定 buvid, `mobi
 
 1. 浏览器装好 Tampermonkey (Firefox 和 Chrome 都行).
 2. 点上表的 "安装", Tampermonkey 会弹出安装页, 点 "安装".
-3. 打开 https://www.bilibili.com/ (保持网页登录), 首页会展开 "HX 推荐", 默认用网页推荐. 想试 App 推荐: 右上角齿轮, 来源选 "App 推荐", 点 **一键授权**, 来源标签变成 "App 推荐 · 账号".
+3. 打开 https://www.bilibili.com/ (保持网页登录), 首页会展开 "HX 推荐" (BewlyBewly 里是选中的 "HX 推荐" 标签), 默认用网页推荐, 来源标签写着当前登录的账号名. 想试 App 推荐: 齿轮, 来源选 "App 推荐", 脚本会用网页登录自动换取授权, 来源标签变成 "App 推荐 · UID ...".
 4. 以后改脚本: 改源码, 把 `@version` 加一, 推到 main. Tampermonkey 按 `@updateURL` 定期检查, 也可以在它的面板里手动 "检查更新".
 
 <details><summary>授权做了什么, 有什么代价</summary>
 
-脚本用你在网页上的登录态, 申请一个 TV 登录码并自己确认它 (`passport-tv-login/h5/qrcode/confirm`), 换回 App 用的 access_key, 不用拿手机扫码. 代价: B 站账号安全页会多一条 TV 端登录记录; access_key 存在 Tampermonkey 的脚本存储里, 过期后在设置里点 "重新授权". 不想授权就把来源选 "网页推荐".
+脚本用你在网页上的登录态, 申请一个 TV 登录码并自己确认它 (`passport-tv-login/h5/qrcode/confirm`), 换回 App 用的 access_key, 不用扫码, 选了 App 推荐就自动做 (失败一天后再试). 代价: B 站账号安全页会多一条 TV 端登录记录; access_key 存在 Tampermonkey 的脚本存储里. BewlyBewly 自己授权的 access_key 存在扩展的 `storage.local`, 用户脚本读不到, 而且是另一个 appkey 签发的, 所以不能直接复用. 不想授权就把来源选 "网页推荐", 或在设置里点 "撤销授权" (之后不再自动换取).
 
 </details>
 
 ## 用法与配置
 
-- 收起 HX 推荐: 视图右上角 ✕ 或右下角 "HX 推荐" 按钮; Tampermonkey 菜单里也有 "展开或收起" 和 "设置"
+- 收起 HX 推荐: BewlyBewly 里点它自己的任一标签; 原版首页点视图右上角 ✕; 右下角 "HX 推荐" 按钮和 Tampermonkey 菜单的 "展开或收起" 两边都能用, 菜单里还有 "设置"
 - 卡片右上角两个按钮: 不感兴趣 (选理由), 不想看此 UP; 弹出的提示里可以撤销
 - 右下角按钮外圈是今天用掉的比例
 
@@ -95,7 +95,7 @@ App 推荐 (`app.bilibili.com/x/v2/feed/index`, access_key + 固定 buvid, `mobi
 
 | 设置 | 默认 | 说明 |
 | --- | --- | --- |
-| 来源 | 网页推荐 | 可选 App 推荐 (要授权) 或自动 (授权了用 App) |
+| 来源 | 网页推荐 | 可选 App 推荐 (自动用网页登录换授权) 或自动 (有授权用 App) |
 | 不想看此 UP 时也拉进 B 站黑名单 | 开 | 关掉就只告诉推荐算法 |
 | 每批至少 | 12 | 过滤后不够就继续拉, 再不够用软规则淘汰的补位 |
 | 隐藏看过的 | 开, 7 天内 | 包括同步来的官方历史 (手机上看的也在) |

@@ -1,4 +1,4 @@
-// JSON requests: GM_xmlhttpRequest for app and passport hosts, fetch with cookies for api.bilibili.com
+// JSON requests: GM_xmlhttpRequest for app and passport hosts, the page's own fetch for api.bilibili.com
 
 export class BiliError extends Error {
   constructor(code, message) {
@@ -44,9 +44,28 @@ export function gmJson({ method = 'GET', url, form, headers = {}, anonymous = fa
   })
 }
 
+// The page's fetch sends the same cookies, Origin and Referer as Bilibili's own requests; the sandbox fetch in Firefox does not
+function pageFetch(url, init) {
+  const page = typeof unsafeWindow === 'object' && unsafeWindow ? unsafeWindow : window
+  const opts = { credentials: 'include', ...init }
+  if (opts.body instanceof URLSearchParams) {
+    opts.headers = { 'Content-Type': 'application/x-www-form-urlencoded', ...opts.headers }
+    opts.body = opts.body.toString()
+  }
+  return page.fetch(url, typeof cloneInto === 'function' ? cloneInto(opts, page) : opts)
+}
+
+export async function webRaw(url, init = {}) {
+  const res = await pageFetch(url, init)
+  try {
+    return JSON.parse(await res.text())
+  } catch {
+    return null
+  }
+}
+
 export async function webJson(url, init = {}) {
-  const res = await fetch(url, { credentials: 'include', ...init })
-  return unwrap(await res.json())
+  return unwrap(await webRaw(url, init))
 }
 
 export function cookie(name) {
