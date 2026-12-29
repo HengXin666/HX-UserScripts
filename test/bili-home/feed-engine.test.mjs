@@ -83,3 +83,22 @@ test('a failing source surfaces its error only when nothing could be shown', asy
   const res = await partly.next()
   assert.equal(res.items.length, 2)
 })
+
+test('when the page budget runs out, a fixed list tops the batch up and is marked', async () => {
+  const blocked = '999'
+  let delays = 0
+  const shown = new Set()
+  const engine = createFeedEngine({
+    fetchPage: async () => ({ items: [item({ owner: { mid: blocked, name: 'b' } })], done: false }),
+    fallbackPage: async () => [item(), item(), item({ owner: { mid: blocked, name: 'b' } }), item()],
+    context: () => makeContext({ settings: DEFAULT_SETTINGS, blocks: { [blocked]: {} }, dislikes: {}, watched: [], impressions: {}, shown }),
+    minBatch: 3,
+    maxRounds: 5,
+    pageDelay: () => (delays++, 0),
+  })
+  const res = await engine.next()
+  assert.equal(res.rounds, 5)
+  assert.equal(delays, 4)
+  assert.equal(res.fellBack, 3)
+  assert.ok(res.items.every((it) => it.fallback && it.owner.mid !== blocked))
+})

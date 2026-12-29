@@ -41,16 +41,16 @@
       "label": "每批至少, 过滤再狠也补满"
     },
     {
-      "value": "3 个接口",
-      "label": "不感兴趣, 拉黑, 黑名单都走服务端"
+      "value": "6 页",
+      "label": "每批最多后台翻页, 再不够用热门补"
     },
     {
-      "value": "33 项",
-      "label": "21 个单测 + 12 项 jsdom 冒烟"
+      "value": "44 项",
+      "label": "27 个单测 + 17 项 jsdom 冒烟"
     },
     {
-      "value": "0 次扫码",
-      "label": "用网页登录态一键授权 App 推荐"
+      "value": "04:00",
+      "label": "防沉迷每天重置, 放宽次日生效"
     }
   ],
   "metrics_sticker": true,
@@ -69,20 +69,20 @@
       },
       {
         "icon": "play",
-        "title": "手机端推荐流",
-        "sub": "app /x/v2/feed/index",
+        "title": "首页推荐, 可选 App 推荐",
+        "sub": "wbi/index/top/feed/rcmd · V8",
         "points": [
-          "账号 access_key, 稳定 buvid, 手机端参数",
-          "网页登录态一键授权, 不用扫码"
+          "带上一批 last_showlist, 翻页 brush 递增",
+          "App 推荐要授权, 只做可选"
         ]
       },
       {
         "icon": "heart",
         "title": "反馈是真的",
-        "sub": "x/feed/dislike · relation/modify",
+        "sub": "feedback/dislike · relation/modify",
         "points": [
-          "不感兴趣带理由回给推荐算法",
-          "拉黑进 B 站黑名单, 都能撤销"
+          "不感兴趣 reason 1, 不想看此 UP reason 4",
+          "接口成功再移除, 都能撤销"
         ]
       },
       {
@@ -97,10 +97,10 @@
       {
         "icon": "stopwatch",
         "title": "防沉迷",
-        "sub": "每日上限 · 连续上限 · 休息",
+        "sub": "每日上限 · 连续上限 · 04:00 重置",
         "points": [
-          "到点锁屏并暂停视频, 每天限次延时",
-          "只算可见且聚焦的标签页, 多开不重复"
+          "用完锁首页推荐, 搜索照常; 连续用满全屏锁",
+          "放宽设置次日生效, 多开不重复计时"
         ]
       },
       {
@@ -120,7 +120,7 @@
     "nodes": [
       {
         "title": "推荐源",
-        "sub": "App 流 · 网页流"
+        "sub": "首页推荐 · App 可选"
       },
       {
         "title": "规则表",
@@ -128,7 +128,7 @@
       },
       {
         "title": "补位",
-        "sub": "凑满每批条数"
+        "sub": "翻页 · 软规则 · 热门"
       },
       {
         "title": "HX 推荐",
@@ -148,28 +148,28 @@
       {
         "cmd": "node test/bili-home/bundle.smoke.cjs scripts/bili-home.user.js",
         "out": [
-          "PASS home renders one filled batch cards=12",
-          "PASS blocked UP synced from official blacklist is filtered",
-          "PASS app feed request is signed and carries access_key",
-          "PASS dislike reaches app feedback API with reason",
-          "PASS block posts relation/modify act=5",
-          "PASS grid refilled after removals cards=22",
+          "PASS home renders one filled batch cards=16",
+          "PASS web feed request is WBI signed with V8 params",
+          "PASS 不感兴趣 posts web feedback/dislike reason 1",
+          "PASS 不想看此 UP posts reason 4 and relation/modify act=5",
+          "PASS over-strict filters fall back to 热门",
           "PASS popular page has no HX feed",
-          "PASS daily limit shows lock screen",
-          "PASS video page recorded"
+          "PASS used-up day locks home recommendations below the top bar",
+          "PASS used-up day does not lock video pages",
+          "PASS continuous limit shows full-screen break"
         ]
       },
       {
         "cmd": "node --test --test-reporter=spec 'test/**/*.test.mjs'",
         "out": [
-          "✔ never returns an empty batch when only soft rules reject everything (0.646531ms)",
-          "✔ hard rules are never used to refill (0.358174ms)",
-          "✔ a break locks for breakMin, then a fresh session starts (0.532266ms)",
-          "✔ two tabs add up for the day and share one session (0.433859ms)",
-          "✔ fixed lists like 热门 and 排行 are never filtered but still recorded (1.434323ms)",
-          "✔ WBI signature matches the bilibili-API-collect example (0.782547ms)",
-          "ℹ tests 21",
-          "ℹ pass 21",
+          "✔ never returns an empty batch when only soft rules reject everything (2.748269ms)",
+          "✔ when the page budget runs out, a fixed list tops the batch up and is marked (5.939994ms)",
+          "✔ the day rolls over at 04:00, not midnight (0.11495ms)",
+          "✔ fixed lists like 热门 and 排行 are never filtered but still recorded (1.324231ms)",
+          "✔ a looser limit waits until 04:00 next day (1.74712ms)",
+          "✔ WBI signature matches the bilibili-API-collect example (0.831378ms)",
+          "ℹ tests 27",
+          "ℹ pass 27",
           "ℹ fail 0"
         ]
       }

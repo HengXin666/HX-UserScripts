@@ -64,7 +64,17 @@ export function snooze(day, verdict, summary, cfg) {
   return next
 }
 
+// Days roll over at 04:00 local time, so a late night counts toward the evening it started in
+export const DAY_START_HOUR = 4
+
 export function dayKey(now) {
-  const d = new Date(now)
+  const d = new Date(now - DAY_START_HOUR * 3600000)
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+// True when the new limits are no looser than the old ones in every field
+export function isStricter(prev, next) {
+  if (prev.enabled && !next.enabled) return false
+  const up = ['dailyMin', 'sessionMin', 'snoozeMin', 'snoozesPerDay', 'warnMin']
+  return up.every((k) => next[k] <= prev[k]) && next.breakMin >= prev.breakMin
 }

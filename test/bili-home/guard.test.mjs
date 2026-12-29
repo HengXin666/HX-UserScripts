@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { beat, dayKey, evaluate, snooze, startBreak, summarize } from '../../src/bili-home/core/guard.js'
+import { beat, dayKey, evaluate, isStricter, snooze, startBreak, summarize } from '../../src/bili-home/core/guard.js'
 
 const cfg = { enabled: true, dailyMin: 60, sessionMin: 20, breakMin: 5, warnMin: 3, snoozeMin: 5, snoozesPerDay: 1 }
 const MIN = 60000
@@ -85,4 +85,16 @@ test('snoozing a break extends only the current session', () => {
 
 test('disabled guard never locks', () => {
   assert.equal(evaluate({ totalSec: 1e6, sessionSec: 1e6, sessionStart: 1 }, { ...cfg, enabled: false }, {}, 0).state, 'off')
+})
+
+test('the day rolls over at 04:00, not midnight', () => {
+  assert.equal(dayKey(new Date(2026, 11, 30, 3, 59).getTime()), '2026-12-29')
+  assert.equal(dayKey(new Date(2026, 11, 30, 4, 0).getTime()), '2026-12-30')
+})
+
+test('only stricter limits count as stricter', () => {
+  assert.equal(isStricter(cfg, { ...cfg, dailyMin: 30 }), true)
+  assert.equal(isStricter(cfg, { ...cfg, dailyMin: 90 }), false)
+  assert.equal(isStricter(cfg, { ...cfg, breakMin: 3 }), false)
+  assert.equal(isStricter(cfg, { ...cfg, enabled: false }), false)
 })

@@ -1,14 +1,19 @@
 // Persistent state in GM storage; one key per concern so tabs never overwrite each other's data
 
+import { dayKey, isStricter } from './guard.js'
+
 const NS = 'hxbili2.'
 
 export const DEFAULT_SETTINGS = {
-  source: 'auto',
+  source: 'web',
+  blockToBlacklist: true,
   autoOpen: true,
   openInNewTab: true,
   minBatch: 12,
   maxRounds: 6,
+  pageDelayMs: [300, 900],
   hideWatched: true,
+  watchedDays: 7,
   impressionCap: 3,
   minDurationSec: 0,
   maxDurationSec: 0,
@@ -45,14 +50,37 @@ export function onChange(key, fn) {
   if (typeof GM_addValueChangeListener === 'function') GM_addValueChangeListener(NS + key, (_k, _o, v, remote) => fn(v, remote))
 }
 
-export function settings() {
+export function settings(now = Date.now()) {
   const saved = read('settings', {})
-  return { ...DEFAULT_SETTINGS, ...saved, guard: { ...DEFAULT_SETTINGS.guard, ...(saved.guard || {}) } }
+  let guard = { ...DEFAULT_SETTINGS.guard, ...(saved.guard || {}) }
+  const pending = read('guardPending', null)
+  if (pending && dayKey(now) >= pending.from) {
+    guard = { ...guard, ...pending.guard }
+    write('settings', { ...saved, guard })
+    remove('guardPending')
+  }
+  return { ...DEFAULT_SETTINGS, ...saved, guard }
 }
 
-export function saveSettings(patch) {
-  const cur = settings()
-  const next = { ...cur, ...patch, guard: { ...cur.guard, ...(patch.guard || {}) } }
+export function pendingGuard() {
+  return read('guardPending', null)
+}
+
+// Looser anti-addiction limits only take effect the next day, so they cannot be lifted in the moment
+export function saveSettings(patch, now = Date.now()) {
+  const cur = settings(now)
+  const { guard: guardPatch, ...rest } = patch
+  let guard = cur.guard
+  if (guardPatch) {
+    const wanted = { ...(pendingGuard()?.guard || cur.guard), ...guardPatch }
+    if (isStricter(cur.guard, wanted)) {
+      guard = wanted
+      remove('guardPending')
+    } else {
+      write('guardPending', { from: dayKey(now + 86400000), guard: wanted })
+    }
+  }
+  const next = { ...cur, ...rest, guard }
   write('settings', next)
   return next
 }

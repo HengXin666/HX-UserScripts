@@ -19,21 +19,28 @@ function main() {
 
   let feed = null
   let dock = null
-  const guard = createGuard(root, { onVerdict: (v, s) => dock?.update(v, s) })
+  let page = null
+  const guard = createGuard(root, {
+    isHome: () => page === 'home',
+    onVerdict: (v, s) => {
+      dock?.update(v, s)
+      if (v.state === 'done') feed?.close()
+    },
+  })
   const settingsView = createSettingsView(root, { onFeedChange: () => feed?.refresh(), usageText: () => guard.usageText() })
   GM_registerMenuCommand('HX 推荐: 设置', () => settingsView.open())
 
-  let page = null
   const onRoute = () => {
     const next = classify(location.href)
     if (next === page) return
     page = next
+    guard.refresh()
     if (page === 'home') {
       feed ||= createFeedView(root, { openSettings: () => settingsView.open(), ready })
-      dock ||= createDock(root, { onToggle: () => feed.toggle() })
+      dock ||= createDock(root, { onToggle: () => guard.verdict().state !== 'done' && feed.toggle() })
       dock.setVisible(true)
       dock.update(guard.verdict(), guard.summary())
-      if (settings().autoOpen) feed.open()
+      if (settings().autoOpen && guard.verdict().state !== 'done') feed.open()
     } else {
       feed?.close()
       dock?.setVisible(false)

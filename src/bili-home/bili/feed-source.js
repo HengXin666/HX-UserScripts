@@ -62,7 +62,7 @@ export function fromWebItem(it) {
     isAd: it.goto !== 'av' || !!it.business_info,
     dislikeReasons: [],
     feedbackReasons: [],
-    raw: { goto: it.goto, param: String(it.id) },
+    raw: { goto: it.goto, param: String(it.id), trackId: it.track_id || '' },
     source: 'web',
   }
 }
@@ -87,7 +87,7 @@ export function createAppSource({ accessKey, mid, buvid }) {
   return async function fetchPage() {
     const params = {
       access_key: accessKey,
-      build: 8430300,
+      build: 9210300,
       c_locale: 'zh_CN',
       channel: 'master',
       column: 2,
@@ -103,7 +103,7 @@ export function createAppSource({ accessKey, mid, buvid }) {
       guidance: 1,
       https_url_req: 1,
       idx,
-      mobi_app: 'android_i',
+      mobi_app: 'android',
       network: 'wifi',
       platform: 'android',
       player_net: 1,
@@ -127,7 +127,7 @@ export function createAppSource({ accessKey, mid, buvid }) {
 
 let mixinKey = null
 
-async function wbiKey() {
+export async function wbiKey() {
   if (mixinKey) return mixinKey
   const nav = await fetch('https://api.bilibili.com/x/web-interface/nav', { credentials: 'include' }).then((r) => r.json())
   const name = (u) => u.slice(u.lastIndexOf('/') + 1, u.lastIndexOf('.'))
@@ -137,10 +137,38 @@ async function wbiKey() {
 
 export function createWebSource() {
   let freshIdx = 1
+  let lastShow = []
   return async function fetchPage() {
-    const params = { version: 1, feed_version: 'V8', homepage_ver: 1, ps: 20, fresh_idx: freshIdx, brush: freshIdx, fresh_type: 4 }
+    const params = {
+      web_location: 1430650,
+      y_num: 4,
+      fresh_type: 3,
+      feed_version: 'V8',
+      homepage_ver: 1,
+      ps: 12,
+      fresh_idx: freshIdx,
+      fresh_idx_1h: freshIdx,
+      brush: freshIdx,
+      fetch_row: 3 * freshIdx + 1,
+      last_y_num: 4,
+      last_showlist: lastShow.join(','),
+    }
     freshIdx++
     const data = await webJson(`https://api.bilibili.com/x/web-interface/wbi/index/top/feed/rcmd?${wbiSign(params, await wbiKey())}`)
-    return { items: (data?.item || []).map(fromWebItem), done: false }
+    const items = (data?.item || []).map(fromWebItem)
+    lastShow = items.filter((it) => !it.isAd).map((it) => `av_${it.aid}`)
+    return { items, done: false }
+  }
+}
+
+// 热门 then 每周必看, used only when filters leave a batch short
+export function createFallbackSource() {
+  let pn = 1
+  return async function fallbackPage() {
+    const data = await webJson(`https://api.bilibili.com/x/web-interface/popular?ps=20&pn=${pn++}`)
+    return (data?.list || []).map((it) => ({
+      ...fromWebItem({ ...it, goto: 'av', id: it.aid }),
+      reason: it.rcmd_reason?.content || '热门',
+    }))
   }
 }

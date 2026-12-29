@@ -1,6 +1,6 @@
 // Settings drawer: source and authorization, filters, anti-addiction limits, blacklist
 
-import { read, remove, saveSettings, settings, write } from '../core/store.js'
+import { pendingGuard, read, remove, saveSettings, settings, write } from '../core/store.js'
 import { authorize } from '../bili/account.js'
 import { syncAccount } from '../runtime/recorder.js'
 import { unblock, usableAuth } from '../runtime/actions.js'
@@ -137,11 +137,13 @@ export function createSettingsView(root, { onFeedChange, usageText }) {
       ),
       h('h2', {}, '推荐源'),
       h('label', { class: 'row' }, h('span', {}, '来源'), source),
-      h('p', { class: 'hint' }, '自动: 授权了用 App 推荐 (手机端接口), 否则用网页推荐 (PC 首页接口)'),
+      h('p', { class: 'hint' }, '默认网页推荐 (首页同款, 不感兴趣与不想看此 UP 直接回给 B 站); App 推荐可选, 要先授权'),
       ...authSection(),
       h('h2', {}, '过滤与补位'),
       ...cfgField('每批至少', 'minBatch', '过滤后不够就继续拉, 还不够就用软规则 (看过, 反复推过, 时长) 淘汰的补上'),
       ...cfgField('隐藏看过的', 'hideWatched', '包括手机上看过的 (同步官方历史)', 'checkbox'),
+      ...cfgField('看过多少天内的算看过', 'watchedDays'),
+      ...cfgField('不想看此 UP 时也拉进 B 站黑名单', 'blockToBlacklist', null, 'checkbox'),
       ...cfgField('同一条最多推几次', 'impressionCap', '0 为不限'),
       ...minutesField('最短时长 (分钟)', 'minDurationSec', '0 为不限'),
       ...minutesField('最长时长 (分钟)', 'maxDurationSec', '0 为不限'),
@@ -150,6 +152,13 @@ export function createSettingsView(root, { onFeedChange, usageText }) {
       ...cfgField('打开首页时自动展开', 'autoOpen', null, 'checkbox'),
       h('h2', {}, '防沉迷'),
       h('p', { class: 'hint' }, usageText()),
+      h(
+        'p',
+        { class: 'hint' },
+        pendingGuard()
+          ? `放宽的设置 ${pendingGuard().from} 04:00 起生效; 收紧的立刻生效`
+          : '收紧立刻生效, 放宽 (加时长, 关掉) 要到明天 04:00 才生效',
+      ),
       ...guardField('开启', 'enabled', null, 'checkbox'),
       ...guardField('每天上限 (分钟)', 'dailyMin'),
       ...guardField('连续上限 (分钟)', 'sessionMin'),

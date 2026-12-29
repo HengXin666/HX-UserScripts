@@ -3,11 +3,16 @@
 import { RULES, makeContext } from '../core/rules.js'
 import { createFeedEngine } from '../core/feed-engine.js'
 import { read, settings } from '../core/store.js'
-import { createAppSource, createWebSource } from '../bili/feed-source.js'
-import { block, buvid, dislike, noteImpressions, usableAuth } from '../runtime/actions.js'
+import { createAppSource, createFallbackSource, createWebSource } from '../bili/feed-source.js'
+import { WEB_REASONS, block, buvid, dislike, noteImpressions, usableAuth } from '../runtime/actions.js'
 import { h, icon, toast } from './dom.js'
 
 const LABELS = Object.fromEntries(RULES.map((r) => [r.id, r.label]))
+
+function recentlyWatched(history, days) {
+  const since = Date.now() - days * 86400000
+  return Object.keys(history).filter((bvid) => (history[bvid].at || 0) >= since)
+}
 
 function chooseSource(cfg) {
   const auth = usableAuth()
@@ -22,6 +27,7 @@ export function createFeedView(root, { openSettings, ready }) {
   let loading = false
   let failed = false
   let refilled = 0
+  let fellBack = 0
 
   const chip = h('span', { class: 'chip accent' })
   const status = h('div', { class: 'status', 'aria-live': 'polite' })
@@ -57,7 +63,7 @@ export function createFeedView(root, { openSettings, ready }) {
       settings: settings(),
       blocks: read('blocks', {}),
       dislikes: read('dislikes', {}),
-      watched: Object.keys(read('history', {})),
+      watched: recentlyWatched(read('history', {}), settings().watchedDays),
       impressions: read('impressions', {}),
       shown,
     })
@@ -69,7 +75,15 @@ export function createFeedView(root, { openSettings, ready }) {
     chip.textContent = src.label
     shown = new Set()
     refilled = 0
-    engine = createFeedEngine({ fetchPage: src.fetchPage, context, minBatch: cfg.minBatch, maxRounds: cfg.maxRounds })
+    const [lo, hi] = cfg.pageDelayMs
+    engine = createFeedEngine({
+      fetchPage: src.fetchPage,
+      fallbackPage: createFallbackSource(),
+      context,
+      minBatch: cfg.minBatch,
+      maxRounds: cfg.maxRounds,
+      pageDelay: () => lo + Math.random() * (hi - lo),
+    })
     grid.replaceChildren()
     panel.scrollTop = 0
     failed = false
@@ -81,7 +95,10 @@ export function createFeedView(root, { openSettings, ready }) {
       .filter(([, n]) => n)
       .map(([id, n]) => `${LABELS[id]} ${n}`)
     const text = parts.length ? `已过滤: ${parts.join(' · ')}` : '没有过滤任何条目'
-    status.textContent = refilled ? `${text}; 有 ${refilled} 条是放宽软规则补位的 (标黄)` : text
+    const notes = [text]
+    if (refilled) notes.push(`${refilled} 条是放宽软规则补位的 (标黄)`)
+    if (fellBack) notes.push(`过滤过狠, ${fellBack} 条用热门补位`)
+    status.textContent = notes.join('; ')
   }
 
   async function loadMore() {
@@ -96,6 +113,7 @@ export function createFeedView(root, { openSettings, ready }) {
       const res = await engine.next()
       more = res.items.length > 0
       refilled += res.refilled
+      fellBack += res.fellBack
       skeletons.forEach((s) => s.remove())
       grid.append(...res.items.map(card))
       noteImpressions(res.items)
@@ -142,6 +160,7 @@ export function createFeedView(root, { openSettings, ready }) {
         { class: 'sub' },
         item.reason && h('span', { class: 'chip accent' }, item.reason),
         item.softRule && h('span', { class: 'chip soft', title: '补位条目' }, LABELS[item.softRule]),
+        item.fallback && h('span', { class: 'chip soft', title: '过滤过狠, 用热门补位' }, '热门补位'),
         h('a', { href: `https://space.bilibili.com/${item.owner.mid}`, target: '_blank', rel: 'noopener' }, item.owner.name),
       ),
     )
@@ -166,11 +185,11 @@ export function createFeedView(root, { openSettings, ready }) {
       ...item.dislikeReasons.map((r) => ({ ...r, kind: 'dislike' })),
       ...item.feedbackReasons.map((r) => ({ ...r, kind: 'feedback' })),
     ]
-    const list = reasons.length ? reasons : [{ name: '不感兴趣', kind: 'local' }]
+    const list = reasons.length ? reasons : WEB_REASONS
     const menu = h(
       'div',
       { class: 'menu', role: 'menu' },
-      h('div', { class: 'label' }, reasons.length ? '告诉推荐算法为什么' : '网页推荐没有反馈接口, 只记在本地'),
+      h('div', { class: 'label' }, '告诉推荐算法为什么'),
       list.map((r) => h('button', { role: 'menuitem', onclick: () => (menu.remove(), doDislike(item, r)) }, r.name)),
     )
     el.append(menu)
@@ -179,25 +198,20 @@ export function createFeedView(root, { openSettings, ready }) {
     root.addEventListener('pointerdown', off)
   }
 
+  // Report first, then remove; a failed report still hides the item locally
   async function doDislike(item, reason) {
+    const res = await dislike(item, reason)
     removeCards((el) => el.dataset.id === item.id)
-    try {
-      const res = await dislike(item, reason)
-      toast(root, res.server ? `已反馈给 B 站: ${reason.name}` : '已记在本地, 不会再出现', { label: '撤销', run: res.undo })
-    } catch (err) {
-      toast(root, `本地已隐藏; 反馈 B 站失败: ${err.message}`)
-    }
+    if (res.error) toast(root, `已在本地隐藏; 反馈 B 站失败: ${res.error.message}`)
+    else toast(root, res.server ? `已反馈给 B 站: ${reason.name}` : '已记在本地 (未登录)', { label: '撤销', run: res.undo })
   }
 
   async function doBlock(item) {
     const { mid, name } = item.owner
+    const res = await block(item, settings().blockToBlacklist)
     removeCards((el) => el.dataset.mid === mid)
-    try {
-      const res = await block(mid, name)
-      toast(root, res.server ? `已拉黑 ${name} (B 站黑名单)` : `已在本地屏蔽 ${name} (未登录)`, { label: '撤销', run: res.undo })
-    } catch (err) {
-      toast(root, `本地已屏蔽 ${name}; 拉黑失败: ${err.message}`)
-    }
+    if (res.error) toast(root, `已在本地屏蔽 ${name}; B 站接口失败: ${res.error.message}`)
+    else toast(root, res.server ? `已告诉 B 站不想看 ${name}` : `已在本地屏蔽 ${name} (未登录)`, { label: '撤销', run: res.undo })
   }
 
   function open() {

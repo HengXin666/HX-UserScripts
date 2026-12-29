@@ -15,13 +15,14 @@ function clock(sec) {
   return `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`
 }
 
-export function createGuard(root, { onVerdict }) {
+export function createGuard(root, { onVerdict, isHome }) {
   const tabId = Math.random().toString(36).slice(2, 10)
   let lastInput = Date.now()
   let verdict = { state: 'ok', leftSec: Infinity }
   let summary = { totalSec: 0, sessionSec: 0 }
   let lock = null
   let warned = false
+  let notedDone = false
 
   for (const ev of ['pointerdown', 'keydown', 'wheel', 'scroll'])
     addEventListener(ev, () => (lastInput = Date.now()), { passive: true, capture: true })
@@ -63,18 +64,26 @@ export function createGuard(root, { onVerdict }) {
       setTimeout(() => el.remove(), 8000)
     }
     if (verdict.state !== 'warn') warned = false
-    const locked = verdict.state === 'break' || verdict.state === 'done'
+    // A used-up day locks only the home recommendations, search and the top bar stay usable
+    const dayLock = verdict.state === 'done' && isHome()
+    const locked = verdict.state === 'break' || dayLock
+    if (verdict.state === 'done' && !isHome() && !notedDone) {
+      notedDone = true
+      const el = h('div', { class: 'toast', role: 'status' }, `今天已用 ${fmt(summary.totalSec)}, 首页推荐已锁, 明天 04:00 重置`)
+      root.append(el)
+      setTimeout(() => el.remove(), 8000)
+    }
     if (!locked) {
       lock?.remove()
       lock = null
       return
     }
-    document.querySelectorAll('video').forEach((v) => v.pause())
+    if (!dayLock) document.querySelectorAll('video').forEach((v) => v.pause())
     const title = verdict.state === 'done' ? '今天刷够了' : '休息一下'
     const big = verdict.state === 'done' ? fmt(summary.totalSec) : clock(verdict.leftSec)
     const desc =
       verdict.state === 'done'
-        ? `今天已用 ${fmt(summary.totalSec)}, 上限 ${cfg.dailyMin} 分钟; 明天见`
+        ? `今天已用 ${fmt(summary.totalSec)}, 上限 ${cfg.dailyMin} 分钟; 首页推荐锁到明天 04:00, 顶部搜索照常能用`
         : `已连续 ${cfg.sessionMin} 分钟; 起来走走, 倒计时结束自动解锁`
     const snoozeBtn =
       verdict.snoozeLeft > 0 &&
@@ -101,6 +110,7 @@ export function createGuard(root, { onVerdict }) {
       lock = h('div', { class: 'lock' })
       root.append(lock)
     }
+    lock.classList.toggle('below-bar', dayLock)
     lock.replaceChildren(box)
   }
 
@@ -114,11 +124,12 @@ export function createGuard(root, { onVerdict }) {
   setInterval(() => tick(true), TICK_SEC * 1000)
   setInterval(() => lock && tick(false), 1000)
   document.addEventListener('visibilitychange', () => tick(false))
-  tick(false)
+  queueMicrotask(() => tick(false))
 
   return {
     usageText: () => `今天已用 ${fmt(summary.totalSec)}, 本次连续 ${fmt(summary.sessionSec)}`,
     verdict: () => verdict,
+    refresh: () => tick(false),
     summary: () => summary,
   }
 }

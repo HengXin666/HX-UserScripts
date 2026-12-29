@@ -1,8 +1,8 @@
 // Server-side account actions: app authorization, dislike feedback, real blocking, official lists
 
-import { appSign } from './sign.js'
+import { appSign, wbiSign } from './sign.js'
 import { BiliError, csrf, gmJson, webJson, webMid } from './http.js'
-import { appHeaders } from './feed-source.js'
+import { appHeaders, wbiKey } from './feed-source.js'
 
 const PASSPORT = 'https://passport.bilibili.com/x/passport-tv-login'
 
@@ -60,6 +60,26 @@ export function sendDislike(item, reason, auth, buvid, cancel = false) {
     headers: appHeaders(buvid, auth.mid),
     anonymous: true,
   })
+}
+
+// The web homepage's own feedback: reason 1 不感兴趣, reason 4 不想看此 UP
+export async function sendWebDislike(item, reasonId, cancel = false) {
+  const form = new URLSearchParams({
+    app_id: '100',
+    platform: '5',
+    from_spmid: '',
+    spmid: '333.1007.0.0',
+    goto: 'av',
+    id: String(item.aid),
+    mid: item.owner.mid,
+    track_id: item.raw.trackId || '',
+    feedback_page: '1',
+    reason_id: String(reasonId),
+    csrf: csrf(),
+  })
+  const path = cancel ? 'dislike/cancel' : 'dislike'
+  const query = wbiSign({}, await wbiKey())
+  await webJson(`https://api.bilibili.com/x/web-interface/feedback/${path}?${query}`, { method: 'POST', body: form })
 }
 
 // act 5 adds to the official blacklist, act 6 removes

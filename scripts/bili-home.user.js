@@ -57,18 +57,103 @@ function bvidOf(href) {
   return m ? m[1] : null
 }
 
+// ---- src/bili-home/core/guard.js
+// Anti-addiction model: usage records per tab, summarized into today's total and the current session
+
+// One tab's record: { sec, last, sessionStart }; a session ends after breakMin with no active beat anywhere
+function summarize(records, now, breakMs) {
+  let totalSec = 0
+  let lastBeat = 0
+  let sessionStart = Infinity
+  for (const r of records) {
+    totalSec += r.sec || 0
+    lastBeat = Math.max(lastBeat, r.last || 0)
+    if (r.last && now - r.last < breakMs) sessionStart = Math.min(sessionStart, r.sessionStart || r.last)
+  }
+  const inSession = sessionStart !== Infinity
+  return {
+    totalSec,
+    lastBeat,
+    sessionStart: inSession ? sessionStart : 0,
+    sessionSec: inSession ? Math.max(0, Math.round((now - sessionStart) / 1000)) : 0,
+  }
+}
+
+// Adds one active tick to this tab's record
+function beat(record, summary, now, tickSec, breakMs) {
+  const continuing = summary.lastBeat && now - summary.lastBeat < breakMs && summary.sessionStart
+  return {
+    sec: (record?.sec || 0) + tickSec,
+    last: now,
+    sessionStart: continuing ? summary.sessionStart : now,
+  }
+}
+
+// state: off | ok | warn | break | done
+function evaluate(summary, cfg, day, now) {
+  if (!cfg.enabled) return { state: 'off', leftSec: Infinity }
+  const snoozeLeft = Math.max(0, cfg.snoozesPerDay - (day.snoozes || 0))
+  const dailyLeft = cfg.dailyMin * 60 + (day.dailyExtraSec || 0) - summary.totalSec
+  if (dailyLeft <= 0) return { state: 'done', leftSec: 0, snoozeLeft }
+  if (day.breakUntil && day.breakUntil > now) {
+    return { state: 'break', leftSec: Math.ceil((day.breakUntil - now) / 1000), snoozeLeft }
+  }
+  const extra = day.sessionStart === summary.sessionStart ? day.sessionExtraSec || 0 : 0
+  const sessionLeft = cfg.sessionMin * 60 + extra - summary.sessionSec
+  if (summary.sessionStart && sessionLeft <= 0) return { state: 'break', leftSec: cfg.breakMin * 60, startBreak: true, snoozeLeft }
+  const leftSec = summary.sessionStart ? Math.min(dailyLeft, sessionLeft) : dailyLeft
+  return { state: leftSec <= cfg.warnMin * 60 ? 'warn' : 'ok', leftSec, snoozeLeft }
+}
+
+function startBreak(day, now, cfg) {
+  return { ...day, breakUntil: now + cfg.breakMin * 60000 }
+}
+
+// Grants snoozeMin more minutes to whichever limit is locking, while snoozes remain today
+function snooze(day, verdict, summary, cfg) {
+  if (verdict.snoozeLeft <= 0) return day
+  const add = cfg.snoozeMin * 60
+  const next = { ...day, snoozes: (day.snoozes || 0) + 1 }
+  if (verdict.state === 'done') {
+    next.dailyExtraSec = (day.dailyExtraSec || 0) + add
+    return next
+  }
+  next.breakUntil = 0
+  next.sessionStart = summary.sessionStart
+  next.sessionExtraSec = (day.sessionStart === summary.sessionStart ? day.sessionExtraSec || 0 : 0) + add
+  return next
+}
+
+// Days roll over at 04:00 local time, so a late night counts toward the evening it started in
+const DAY_START_HOUR = 4
+
+function dayKey(now) {
+  const d = new Date(now - DAY_START_HOUR * 3600000)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+// True when the new limits are no looser than the old ones in every field
+function isStricter(prev, next) {
+  if (prev.enabled && !next.enabled) return false
+  const up = ['dailyMin', 'sessionMin', 'snoozeMin', 'snoozesPerDay', 'warnMin']
+  return up.every((k) => next[k] <= prev[k]) && next.breakMin >= prev.breakMin
+}
+
 // ---- src/bili-home/core/store.js
 // Persistent state in GM storage; one key per concern so tabs never overwrite each other's data
 
 const NS = 'hxbili2.'
 
 const DEFAULT_SETTINGS = {
-  source: 'auto',
+  source: 'web',
+  blockToBlacklist: true,
   autoOpen: true,
   openInNewTab: true,
   minBatch: 12,
   maxRounds: 6,
+  pageDelayMs: [300, 900],
   hideWatched: true,
+  watchedDays: 7,
   impressionCap: 3,
   minDurationSec: 0,
   maxDurationSec: 0,
@@ -105,14 +190,37 @@ function onChange(key, fn) {
   if (typeof GM_addValueChangeListener === 'function') GM_addValueChangeListener(NS + key, (_k, _o, v, remote) => fn(v, remote))
 }
 
-function settings() {
+function settings(now = Date.now()) {
   const saved = read('settings', {})
-  return { ...DEFAULT_SETTINGS, ...saved, guard: { ...DEFAULT_SETTINGS.guard, ...(saved.guard || {}) } }
+  let guard = { ...DEFAULT_SETTINGS.guard, ...(saved.guard || {}) }
+  const pending = read('guardPending', null)
+  if (pending && dayKey(now) >= pending.from) {
+    guard = { ...guard, ...pending.guard }
+    write('settings', { ...saved, guard })
+    remove('guardPending')
+  }
+  return { ...DEFAULT_SETTINGS, ...saved, guard }
 }
 
-function saveSettings(patch) {
-  const cur = settings()
-  const next = { ...cur, ...patch, guard: { ...cur.guard, ...(patch.guard || {}) } }
+function pendingGuard() {
+  return read('guardPending', null)
+}
+
+// Looser anti-addiction limits only take effect the next day, so they cannot be lifted in the moment
+function saveSettings(patch, now = Date.now()) {
+  const cur = settings(now)
+  const { guard: guardPatch, ...rest } = patch
+  let guard = cur.guard
+  if (guardPatch) {
+    const wanted = { ...(pendingGuard()?.guard || cur.guard), ...guardPatch }
+    if (isStricter(cur.guard, wanted)) {
+      guard = wanted
+      remove('guardPending')
+    } else {
+      write('guardPending', { from: dayKey(now + 86400000), guard: wanted })
+    }
+  }
+  const next = { ...cur, ...rest, guard }
   write('settings', next)
   return next
 }
@@ -365,7 +473,7 @@ function fromWebItem(it) {
     isAd: it.goto !== 'av' || !!it.business_info,
     dislikeReasons: [],
     feedbackReasons: [],
-    raw: { goto: it.goto, param: String(it.id) },
+    raw: { goto: it.goto, param: String(it.id), trackId: it.track_id || '' },
     source: 'web',
   }
 }
@@ -390,7 +498,7 @@ function createAppSource({ accessKey, mid, buvid }) {
   return async function fetchPage() {
     const params = {
       access_key: accessKey,
-      build: 8430300,
+      build: 9210300,
       c_locale: 'zh_CN',
       channel: 'master',
       column: 2,
@@ -406,7 +514,7 @@ function createAppSource({ accessKey, mid, buvid }) {
       guidance: 1,
       https_url_req: 1,
       idx,
-      mobi_app: 'android_i',
+      mobi_app: 'android',
       network: 'wifi',
       platform: 'android',
       player_net: 1,
@@ -440,11 +548,39 @@ async function wbiKey() {
 
 function createWebSource() {
   let freshIdx = 1
+  let lastShow = []
   return async function fetchPage() {
-    const params = { version: 1, feed_version: 'V8', homepage_ver: 1, ps: 20, fresh_idx: freshIdx, brush: freshIdx, fresh_type: 4 }
+    const params = {
+      web_location: 1430650,
+      y_num: 4,
+      fresh_type: 3,
+      feed_version: 'V8',
+      homepage_ver: 1,
+      ps: 12,
+      fresh_idx: freshIdx,
+      fresh_idx_1h: freshIdx,
+      brush: freshIdx,
+      fetch_row: 3 * freshIdx + 1,
+      last_y_num: 4,
+      last_showlist: lastShow.join(','),
+    }
     freshIdx++
     const data = await webJson(`https://api.bilibili.com/x/web-interface/wbi/index/top/feed/rcmd?${wbiSign(params, await wbiKey())}`)
-    return { items: (data?.item || []).map(fromWebItem), done: false }
+    const items = (data?.item || []).map(fromWebItem)
+    lastShow = items.filter((it) => !it.isAd).map((it) => `av_${it.aid}`)
+    return { items, done: false }
+  }
+}
+
+// 热门 then 每周必看, used only when filters leave a batch short
+function createFallbackSource() {
+  let pn = 1
+  return async function fallbackPage() {
+    const data = await webJson(`https://api.bilibili.com/x/web-interface/popular?ps=20&pn=${pn++}`)
+    return (data?.list || []).map((it) => ({
+      ...fromWebItem({ ...it, goto: 'av', id: it.aid }),
+      reason: it.rcmd_reason?.content || '热门',
+    }))
   }
 }
 
@@ -507,6 +643,26 @@ function sendDislike(item, reason, auth, buvid, cancel = false) {
     headers: appHeaders(buvid, auth.mid),
     anonymous: true,
   })
+}
+
+// The web homepage's own feedback: reason 1 不感兴趣, reason 4 不想看此 UP
+async function sendWebDislike(item, reasonId, cancel = false) {
+  const form = new URLSearchParams({
+    app_id: '100',
+    platform: '5',
+    from_spmid: '',
+    spmid: '333.1007.0.0',
+    goto: 'av',
+    id: String(item.aid),
+    mid: item.owner.mid,
+    track_id: item.raw.trackId || '',
+    feedback_page: '1',
+    reason_id: String(reasonId),
+    csrf: csrf(),
+  })
+  const path = cancel ? 'dislike/cancel' : 'dislike'
+  const query = wbiSign({}, await wbiKey())
+  await webJson(`https://api.bilibili.com/x/web-interface/feedback/${path}?${query}`, { method: 'POST', body: form })
 }
 
 // act 5 adds to the official blacklist, act 6 removes
@@ -799,6 +955,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 
 .lock { position: fixed; inset: 0; z-index: 2147483600; display: grid; place-items: center; background: var(--hx-overlay-bg);
   backdrop-filter: blur(12px); animation: hx-fade var(--dur-base) var(--ease-out) both; }
+.lock.below-bar { inset: var(--hx-bili-top) 0 0 0; }
 .lock .box { width: min(420px, 92vw); padding: 28px; border-radius: calc(var(--radius) + 4px); text-align: center;
   background: var(--card); box-shadow: var(--shadow-float); }
 .lock .big { margin: 12px 0; font-size: 40px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--hx-bili-accent); }
@@ -984,11 +1141,28 @@ function makeContext({ settings, blocks, dislikes, watched, impressions, shown }
 }
 
 // ---- src/bili-home/core/feed-engine.js
-// Pulls pages until a batch has enough kept items; refills from soft rejects so a batch is never empty
+// Pulls pages until a batch has enough kept items; then refills from soft rejects, then from a fallback list
 
-function createFeedEngine({ fetchPage, context, minBatch, maxRounds }) {
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+// pageDelay() returns the pause before each extra page, so background paging does not hammer the API
+function createFeedEngine({ fetchPage, fallbackPage, context, minBatch, maxRounds, pageDelay = () => 0 }) {
   const stats = {}
   let exhausted = false
+
+  function take(items, ctx, kept, soft) {
+    for (const item of items) {
+      if (ctx.shown.has(item.id)) continue
+      const rule = judge(item, ctx)
+      if (rule) {
+        stats[rule.id] = (stats[rule.id] || 0) + 1
+        if (soft && !rule.hard) soft.push({ item, rule: rule.id })
+        continue
+      }
+      ctx.shown.add(item.id)
+      kept.push(item)
+    }
+  }
 
   async function next() {
     const ctx = context()
@@ -997,7 +1171,7 @@ function createFeedEngine({ fetchPage, context, minBatch, maxRounds }) {
     let rounds = 0
     let lastError = null
     while (kept.length < minBatch && rounds < maxRounds && !exhausted) {
-      rounds++
+      if (rounds++) await sleep(pageDelay())
       let page
       try {
         page = await fetchPage()
@@ -1006,17 +1180,7 @@ function createFeedEngine({ fetchPage, context, minBatch, maxRounds }) {
         continue
       }
       if (!page.items.length && page.done) exhausted = true
-      for (const item of page.items) {
-        if (ctx.shown.has(item.id)) continue
-        const rule = judge(item, ctx)
-        if (rule) {
-          stats[rule.id] = (stats[rule.id] || 0) + 1
-          if (!rule.hard) soft.push({ item, rule: rule.id })
-          continue
-        }
-        ctx.shown.add(item.id)
-        kept.push(item)
-      }
+      take(page.items, ctx, kept, soft)
     }
     const refill = []
     for (const s of soft) {
@@ -1025,8 +1189,20 @@ function createFeedEngine({ fetchPage, context, minBatch, maxRounds }) {
       ctx.shown.add(s.item.id)
       refill.push({ ...s.item, softRule: s.rule })
     }
-    if (!kept.length && !refill.length && lastError) throw lastError
-    return { items: [...kept, ...refill], rounds, refilled: refill.length, exhausted }
+    // Still short after the page budget: the filters are too strict, top up from a fixed list like 热门
+    const fallback = []
+    if (fallbackPage && kept.length + refill.length < minBatch) {
+      try {
+        const extra = []
+        take(await fallbackPage(), ctx, extra, null)
+        fallback.push(...extra.slice(0, minBatch - kept.length - refill.length).map((it) => ({ ...it, fallback: true })))
+      } catch (err) {
+        lastError = err
+      }
+    }
+    const items = [...kept, ...refill, ...fallback]
+    if (!items.length && lastError) throw lastError
+    return { items, rounds, refilled: refill.length, fellBack: fallback.length, exhausted }
   }
 
   return { next, stats }
@@ -1049,36 +1225,64 @@ function usableAuth() {
   return authUsable(auth) ? auth : null
 }
 
-// Returns { server: boolean, undo }; server is false when only local memory changed
-async function dislike(item, reason) {
+const WEB_REASONS = [
+  { id: 1, name: '不感兴趣', kind: 'web' },
+  { id: 4, name: '不想看此 UP 主', kind: 'web' },
+]
+
+function rememberDislike(item, reason) {
   updateMap('dislikes', (m) => ({ ...m, [item.id]: { at: Date.now(), title: item.title, reason: reason.name } }))
-  const auth = item.source === 'app' && reason.id !== undefined ? usableAuth() : null
+}
+
+// Reports to Bilibili first; the item is always remembered locally, so a failed report still hides it
+// Returns { server, error, undo }
+async function dislike(item, reason) {
+  const auth = reason.kind === 'web' ? null : usableAuth()
   let server = false
-  if (auth) {
-    await sendDislike(item, reason, auth, buvid())
-    server = true
+  let error = null
+  try {
+    if (reason.kind === 'web' && webMid()) {
+      await sendWebDislike(item, reason.id)
+      server = true
+    } else if (auth && item.source === 'app') {
+      await sendDislike(item, reason, auth, buvid())
+      server = true
+    }
+  } catch (err) {
+    error = err
   }
+  rememberDislike(item, reason)
   return {
     server,
+    error,
     undo: async () => {
       updateMap('dislikes', (m) => {
         delete m[item.id]
         return m
       })
-      if (server) await sendDislike(item, reason, auth, buvid(), true)
+      if (!server) return
+      if (reason.kind === 'web') await sendWebDislike(item, reason.id, true)
+      else await sendDislike(item, reason, auth, buvid(), true)
     },
   }
 }
 
-async function block(mid, name) {
-  const save = (official) => updateMap('blocks', (m) => ({ ...m, [mid]: { name, at: Date.now(), official } }))
-  save(false)
-  const server = !!webMid()
-  if (server) {
-    await setBlocked(mid, true)
-    save(true)
+// 不想看此 UP: tells the web recommender (reason 4) and, when enabled, adds to the official blacklist
+async function block(item, toBlacklist) {
+  const { mid, name } = item.owner
+  let server = false
+  let error = null
+  if (webMid()) {
+    try {
+      if (item.source === 'web') await sendWebDislike(item, 4)
+      if (toBlacklist) await setBlocked(mid, true)
+      server = true
+    } catch (err) {
+      error = err
+    }
   }
-  return { server, undo: () => unblock(mid) }
+  updateMap('blocks', (m) => ({ ...m, [mid]: { name, at: Date.now(), official: server && toBlacklist } }))
+  return { server, error, undo: () => unblock(mid) }
 }
 
 async function unblock(mid) {
@@ -1102,6 +1306,11 @@ function noteImpressions(items, now = Date.now()) {
 
 const LABELS = Object.fromEntries(RULES.map((r) => [r.id, r.label]))
 
+function recentlyWatched(history, days) {
+  const since = Date.now() - days * 86400000
+  return Object.keys(history).filter((bvid) => (history[bvid].at || 0) >= since)
+}
+
 function chooseSource(cfg) {
   const auth = usableAuth()
   if (cfg.source === 'web' || (cfg.source === 'auto' && !auth)) return { fetchPage: createWebSource(), label: '网页推荐' }
@@ -1115,6 +1324,7 @@ function createFeedView(root, { openSettings, ready }) {
   let loading = false
   let failed = false
   let refilled = 0
+  let fellBack = 0
 
   const chip = h('span', { class: 'chip accent' })
   const status = h('div', { class: 'status', 'aria-live': 'polite' })
@@ -1150,7 +1360,7 @@ function createFeedView(root, { openSettings, ready }) {
       settings: settings(),
       blocks: read('blocks', {}),
       dislikes: read('dislikes', {}),
-      watched: Object.keys(read('history', {})),
+      watched: recentlyWatched(read('history', {}), settings().watchedDays),
       impressions: read('impressions', {}),
       shown,
     })
@@ -1162,7 +1372,15 @@ function createFeedView(root, { openSettings, ready }) {
     chip.textContent = src.label
     shown = new Set()
     refilled = 0
-    engine = createFeedEngine({ fetchPage: src.fetchPage, context, minBatch: cfg.minBatch, maxRounds: cfg.maxRounds })
+    const [lo, hi] = cfg.pageDelayMs
+    engine = createFeedEngine({
+      fetchPage: src.fetchPage,
+      fallbackPage: createFallbackSource(),
+      context,
+      minBatch: cfg.minBatch,
+      maxRounds: cfg.maxRounds,
+      pageDelay: () => lo + Math.random() * (hi - lo),
+    })
     grid.replaceChildren()
     panel.scrollTop = 0
     failed = false
@@ -1174,7 +1392,10 @@ function createFeedView(root, { openSettings, ready }) {
       .filter(([, n]) => n)
       .map(([id, n]) => `${LABELS[id]} ${n}`)
     const text = parts.length ? `已过滤: ${parts.join(' · ')}` : '没有过滤任何条目'
-    status.textContent = refilled ? `${text}; 有 ${refilled} 条是放宽软规则补位的 (标黄)` : text
+    const notes = [text]
+    if (refilled) notes.push(`${refilled} 条是放宽软规则补位的 (标黄)`)
+    if (fellBack) notes.push(`过滤过狠, ${fellBack} 条用热门补位`)
+    status.textContent = notes.join('; ')
   }
 
   async function loadMore() {
@@ -1189,6 +1410,7 @@ function createFeedView(root, { openSettings, ready }) {
       const res = await engine.next()
       more = res.items.length > 0
       refilled += res.refilled
+      fellBack += res.fellBack
       skeletons.forEach((s) => s.remove())
       grid.append(...res.items.map(card))
       noteImpressions(res.items)
@@ -1235,6 +1457,7 @@ function createFeedView(root, { openSettings, ready }) {
         { class: 'sub' },
         item.reason && h('span', { class: 'chip accent' }, item.reason),
         item.softRule && h('span', { class: 'chip soft', title: '补位条目' }, LABELS[item.softRule]),
+        item.fallback && h('span', { class: 'chip soft', title: '过滤过狠, 用热门补位' }, '热门补位'),
         h('a', { href: `https://space.bilibili.com/${item.owner.mid}`, target: '_blank', rel: 'noopener' }, item.owner.name),
       ),
     )
@@ -1259,11 +1482,11 @@ function createFeedView(root, { openSettings, ready }) {
       ...item.dislikeReasons.map((r) => ({ ...r, kind: 'dislike' })),
       ...item.feedbackReasons.map((r) => ({ ...r, kind: 'feedback' })),
     ]
-    const list = reasons.length ? reasons : [{ name: '不感兴趣', kind: 'local' }]
+    const list = reasons.length ? reasons : WEB_REASONS
     const menu = h(
       'div',
       { class: 'menu', role: 'menu' },
-      h('div', { class: 'label' }, reasons.length ? '告诉推荐算法为什么' : '网页推荐没有反馈接口, 只记在本地'),
+      h('div', { class: 'label' }, '告诉推荐算法为什么'),
       list.map((r) => h('button', { role: 'menuitem', onclick: () => (menu.remove(), doDislike(item, r)) }, r.name)),
     )
     el.append(menu)
@@ -1272,25 +1495,20 @@ function createFeedView(root, { openSettings, ready }) {
     root.addEventListener('pointerdown', off)
   }
 
+  // Report first, then remove; a failed report still hides the item locally
   async function doDislike(item, reason) {
+    const res = await dislike(item, reason)
     removeCards((el) => el.dataset.id === item.id)
-    try {
-      const res = await dislike(item, reason)
-      toast(root, res.server ? `已反馈给 B 站: ${reason.name}` : '已记在本地, 不会再出现', { label: '撤销', run: res.undo })
-    } catch (err) {
-      toast(root, `本地已隐藏; 反馈 B 站失败: ${err.message}`)
-    }
+    if (res.error) toast(root, `已在本地隐藏; 反馈 B 站失败: ${res.error.message}`)
+    else toast(root, res.server ? `已反馈给 B 站: ${reason.name}` : '已记在本地 (未登录)', { label: '撤销', run: res.undo })
   }
 
   async function doBlock(item) {
     const { mid, name } = item.owner
+    const res = await block(item, settings().blockToBlacklist)
     removeCards((el) => el.dataset.mid === mid)
-    try {
-      const res = await block(mid, name)
-      toast(root, res.server ? `已拉黑 ${name} (B 站黑名单)` : `已在本地屏蔽 ${name} (未登录)`, { label: '撤销', run: res.undo })
-    } catch (err) {
-      toast(root, `本地已屏蔽 ${name}; 拉黑失败: ${err.message}`)
-    }
+    if (res.error) toast(root, `已在本地屏蔽 ${name}; B 站接口失败: ${res.error.message}`)
+    else toast(root, res.server ? `已告诉 B 站不想看 ${name}` : `已在本地屏蔽 ${name} (未登录)`, { label: '撤销', run: res.undo })
   }
 
   function open() {
@@ -1303,78 +1521,6 @@ function createFeedView(root, { openSettings, ready }) {
   }
 
   return { open, close, refresh, toggle: () => (panel.hidden ? open() : close()), isOpen: () => !panel.hidden }
-}
-
-// ---- src/bili-home/core/guard.js
-// Anti-addiction model: usage records per tab, summarized into today's total and the current session
-
-// One tab's record: { sec, last, sessionStart }; a session ends after breakMin with no active beat anywhere
-function summarize(records, now, breakMs) {
-  let totalSec = 0
-  let lastBeat = 0
-  let sessionStart = Infinity
-  for (const r of records) {
-    totalSec += r.sec || 0
-    lastBeat = Math.max(lastBeat, r.last || 0)
-    if (r.last && now - r.last < breakMs) sessionStart = Math.min(sessionStart, r.sessionStart || r.last)
-  }
-  const inSession = sessionStart !== Infinity
-  return {
-    totalSec,
-    lastBeat,
-    sessionStart: inSession ? sessionStart : 0,
-    sessionSec: inSession ? Math.max(0, Math.round((now - sessionStart) / 1000)) : 0,
-  }
-}
-
-// Adds one active tick to this tab's record
-function beat(record, summary, now, tickSec, breakMs) {
-  const continuing = summary.lastBeat && now - summary.lastBeat < breakMs && summary.sessionStart
-  return {
-    sec: (record?.sec || 0) + tickSec,
-    last: now,
-    sessionStart: continuing ? summary.sessionStart : now,
-  }
-}
-
-// state: off | ok | warn | break | done
-function evaluate(summary, cfg, day, now) {
-  if (!cfg.enabled) return { state: 'off', leftSec: Infinity }
-  const snoozeLeft = Math.max(0, cfg.snoozesPerDay - (day.snoozes || 0))
-  const dailyLeft = cfg.dailyMin * 60 + (day.dailyExtraSec || 0) - summary.totalSec
-  if (dailyLeft <= 0) return { state: 'done', leftSec: 0, snoozeLeft }
-  if (day.breakUntil && day.breakUntil > now) {
-    return { state: 'break', leftSec: Math.ceil((day.breakUntil - now) / 1000), snoozeLeft }
-  }
-  const extra = day.sessionStart === summary.sessionStart ? day.sessionExtraSec || 0 : 0
-  const sessionLeft = cfg.sessionMin * 60 + extra - summary.sessionSec
-  if (summary.sessionStart && sessionLeft <= 0) return { state: 'break', leftSec: cfg.breakMin * 60, startBreak: true, snoozeLeft }
-  const leftSec = summary.sessionStart ? Math.min(dailyLeft, sessionLeft) : dailyLeft
-  return { state: leftSec <= cfg.warnMin * 60 ? 'warn' : 'ok', leftSec, snoozeLeft }
-}
-
-function startBreak(day, now, cfg) {
-  return { ...day, breakUntil: now + cfg.breakMin * 60000 }
-}
-
-// Grants snoozeMin more minutes to whichever limit is locking, while snoozes remain today
-function snooze(day, verdict, summary, cfg) {
-  if (verdict.snoozeLeft <= 0) return day
-  const add = cfg.snoozeMin * 60
-  const next = { ...day, snoozes: (day.snoozes || 0) + 1 }
-  if (verdict.state === 'done') {
-    next.dailyExtraSec = (day.dailyExtraSec || 0) + add
-    return next
-  }
-  next.breakUntil = 0
-  next.sessionStart = summary.sessionStart
-  next.sessionExtraSec = (day.sessionStart === summary.sessionStart ? day.sessionExtraSec || 0 : 0) + add
-  return next
-}
-
-function dayKey(now) {
-  const d = new Date(now)
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
 
 // ---- src/bili-home/ui/guard-view.js
@@ -1391,13 +1537,14 @@ function clock(sec) {
   return `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`
 }
 
-function createGuard(root, { onVerdict }) {
+function createGuard(root, { onVerdict, isHome }) {
   const tabId = Math.random().toString(36).slice(2, 10)
   let lastInput = Date.now()
   let verdict = { state: 'ok', leftSec: Infinity }
   let summary = { totalSec: 0, sessionSec: 0 }
   let lock = null
   let warned = false
+  let notedDone = false
 
   for (const ev of ['pointerdown', 'keydown', 'wheel', 'scroll'])
     addEventListener(ev, () => (lastInput = Date.now()), { passive: true, capture: true })
@@ -1439,18 +1586,26 @@ function createGuard(root, { onVerdict }) {
       setTimeout(() => el.remove(), 8000)
     }
     if (verdict.state !== 'warn') warned = false
-    const locked = verdict.state === 'break' || verdict.state === 'done'
+    // A used-up day locks only the home recommendations, search and the top bar stay usable
+    const dayLock = verdict.state === 'done' && isHome()
+    const locked = verdict.state === 'break' || dayLock
+    if (verdict.state === 'done' && !isHome() && !notedDone) {
+      notedDone = true
+      const el = h('div', { class: 'toast', role: 'status' }, `今天已用 ${fmt(summary.totalSec)}, 首页推荐已锁, 明天 04:00 重置`)
+      root.append(el)
+      setTimeout(() => el.remove(), 8000)
+    }
     if (!locked) {
       lock?.remove()
       lock = null
       return
     }
-    document.querySelectorAll('video').forEach((v) => v.pause())
+    if (!dayLock) document.querySelectorAll('video').forEach((v) => v.pause())
     const title = verdict.state === 'done' ? '今天刷够了' : '休息一下'
     const big = verdict.state === 'done' ? fmt(summary.totalSec) : clock(verdict.leftSec)
     const desc =
       verdict.state === 'done'
-        ? `今天已用 ${fmt(summary.totalSec)}, 上限 ${cfg.dailyMin} 分钟; 明天见`
+        ? `今天已用 ${fmt(summary.totalSec)}, 上限 ${cfg.dailyMin} 分钟; 首页推荐锁到明天 04:00, 顶部搜索照常能用`
         : `已连续 ${cfg.sessionMin} 分钟; 起来走走, 倒计时结束自动解锁`
     const snoozeBtn =
       verdict.snoozeLeft > 0 &&
@@ -1477,6 +1632,7 @@ function createGuard(root, { onVerdict }) {
       lock = h('div', { class: 'lock' })
       root.append(lock)
     }
+    lock.classList.toggle('below-bar', dayLock)
     lock.replaceChildren(box)
   }
 
@@ -1490,11 +1646,12 @@ function createGuard(root, { onVerdict }) {
   setInterval(() => tick(true), TICK_SEC * 1000)
   setInterval(() => lock && tick(false), 1000)
   document.addEventListener('visibilitychange', () => tick(false))
-  tick(false)
+  queueMicrotask(() => tick(false))
 
   return {
     usageText: () => `今天已用 ${fmt(summary.totalSec)}, 本次连续 ${fmt(summary.sessionSec)}`,
     verdict: () => verdict,
+    refresh: () => tick(false),
     summary: () => summary,
   }
 }
@@ -1633,11 +1790,13 @@ function createSettingsView(root, { onFeedChange, usageText }) {
       ),
       h('h2', {}, '推荐源'),
       h('label', { class: 'row' }, h('span', {}, '来源'), source),
-      h('p', { class: 'hint' }, '自动: 授权了用 App 推荐 (手机端接口), 否则用网页推荐 (PC 首页接口)'),
+      h('p', { class: 'hint' }, '默认网页推荐 (首页同款, 不感兴趣与不想看此 UP 直接回给 B 站); App 推荐可选, 要先授权'),
       ...authSection(),
       h('h2', {}, '过滤与补位'),
       ...cfgField('每批至少', 'minBatch', '过滤后不够就继续拉, 还不够就用软规则 (看过, 反复推过, 时长) 淘汰的补上'),
       ...cfgField('隐藏看过的', 'hideWatched', '包括手机上看过的 (同步官方历史)', 'checkbox'),
+      ...cfgField('看过多少天内的算看过', 'watchedDays'),
+      ...cfgField('不想看此 UP 时也拉进 B 站黑名单', 'blockToBlacklist', null, 'checkbox'),
       ...cfgField('同一条最多推几次', 'impressionCap', '0 为不限'),
       ...minutesField('最短时长 (分钟)', 'minDurationSec', '0 为不限'),
       ...minutesField('最长时长 (分钟)', 'maxDurationSec', '0 为不限'),
@@ -1646,6 +1805,13 @@ function createSettingsView(root, { onFeedChange, usageText }) {
       ...cfgField('打开首页时自动展开', 'autoOpen', null, 'checkbox'),
       h('h2', {}, '防沉迷'),
       h('p', { class: 'hint' }, usageText()),
+      h(
+        'p',
+        { class: 'hint' },
+        pendingGuard()
+          ? `放宽的设置 ${pendingGuard().from} 04:00 起生效; 收紧的立刻生效`
+          : '收紧立刻生效, 放宽 (加时长, 关掉) 要到明天 04:00 才生效',
+      ),
       ...guardField('开启', 'enabled', null, 'checkbox'),
       ...guardField('每天上限 (分钟)', 'dailyMin'),
       ...guardField('连续上限 (分钟)', 'sessionMin'),
@@ -1687,21 +1853,28 @@ function main() {
 
   let feed = null
   let dock = null
-  const guard = createGuard(root, { onVerdict: (v, s) => dock?.update(v, s) })
+  let page = null
+  const guard = createGuard(root, {
+    isHome: () => page === 'home',
+    onVerdict: (v, s) => {
+      dock?.update(v, s)
+      if (v.state === 'done') feed?.close()
+    },
+  })
   const settingsView = createSettingsView(root, { onFeedChange: () => feed?.refresh(), usageText: () => guard.usageText() })
   GM_registerMenuCommand('HX 推荐: 设置', () => settingsView.open())
 
-  let page = null
   const onRoute = () => {
     const next = classify(location.href)
     if (next === page) return
     page = next
+    guard.refresh()
     if (page === 'home') {
       feed ||= createFeedView(root, { openSettings: () => settingsView.open(), ready })
-      dock ||= createDock(root, { onToggle: () => feed.toggle() })
+      dock ||= createDock(root, { onToggle: () => guard.verdict().state !== 'done' && feed.toggle() })
       dock.setVisible(true)
       dock.update(guard.verdict(), guard.summary())
-      if (settings().autoOpen) feed.open()
+      if (settings().autoOpen && guard.verdict().state !== 'done') feed.open()
     } else {
       feed?.close()
       dock?.setVisible(false)

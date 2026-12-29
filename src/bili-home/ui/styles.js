@@ -84,6 +84,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 
 .lock { position: fixed; inset: 0; z-index: 2147483600; display: grid; place-items: center; background: var(--hx-overlay-bg);
   backdrop-filter: blur(12px); animation: hx-fade var(--dur-base) var(--ease-out) both; }
+.lock.below-bar { inset: var(--hx-bili-top) 0 0 0; }
 .lock .box { width: min(420px, 92vw); padding: 28px; border-radius: calc(var(--radius) + 4px); text-align: center;
   background: var(--card); box-shadow: var(--shadow-float); }
 .lock .big { margin: 12px 0; font-size: 40px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--hx-bili-accent); }

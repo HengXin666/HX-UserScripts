@@ -12,9 +12,22 @@ def cover(route):
     n = int(''.join(c for c in route.request.url.split('cover')[-1][:1] if c.isdigit()) or 0)
     svg = f'<svg xmlns="http://www.w3.org/2000/svg" width="480" height="300"><rect width="480" height="300" fill="{COLORS[n%6]}"/><circle cx="380" cy="80" r="50" fill="#fff" opacity=".5"/></svg>'
     route.fulfill(body=svg, content_type='image/svg+xml')
+TITLES = ['【4K】冰岛自驾十日: 黑沙滩与极光', '用 C++23 写一个协程调度器', '原神 5.3 新角色实机演示', '我在东京开了一家深夜食堂', '【翻唱】夜に駆ける', '一口气看完《三体》全部剧情', '手搓 RISC-V CPU 第三集', 'BewlyBewly 主题配置分享', '城市骑行 Vlog: 沿着珠江', '数学之美: 傅里叶变换直观理解', 'Linux 桌面美化 KDE Plasma 6', '猫咪第一次见到雪']
+UPS = ['极客湾', '影视飓风', '老番茄', '某幻君', '何同学', '小约翰可汗']
+seq = [3000]
+def web_item():
+    seq[0] += 1
+    n = seq[0]
+    reason = {'content': ['已关注', '', '1万点赞', '', '同类推荐', ''][n % 6]}
+    return {'id': n, 'bvid': f'BV1hx{n}', 'goto': 'av', 'title': TITLES[n % 12], 'pic': f'//i0.hdslb.com/cover{n % 6}.jpg', 'duration': 200 + (n % 9) * 97,
+            'owner': {'mid': n, 'name': UPS[n % 6]}, 'stat': {'view': 30000 + n * 911}, 'rcmd_reason': reason, 'track_id': str(n)}
 def api(route):
     u = route.request.url
     data = {'list': [], 'cursor': {}} if 'history' in u else {'list': [], 'total': 0}
+    if '/nav' in u:
+        data = {'wbi_img': {'img_url': 'https://x/7cd084941338484aae1ad9425b84077c.png', 'sub_url': 'https://x/4932caff0ff746eab6f01bf08b70ac45.png'}}
+    if 'feed/rcmd' in u:
+        data = {'item': [web_item() for _ in range(12)]}
     route.fulfill(body=json.dumps({'code': 0, 'data': data}), content_type='application/json', headers={'access-control-allow-origin': 'https://www.bilibili.com', 'access-control-allow-credentials': 'true'})
 def shot(p, name, dark=False, preset=None, action=None, url='https://www.bilibili.com/'):
     ctx = b.new_context(viewport={'width': 1360, 'height': 860}, color_scheme='dark' if dark else 'light')
@@ -32,7 +45,7 @@ def shot(p, name, dark=False, preset=None, action=None, url='https://www.bilibil
     ctx.close()
 with sync_playwright() as pw:
     b = pw.chromium.launch()
-    base = {'hxbili2.auth': auth}
+    base = {'hxbili2.auth': auth, 'hxbili2.settings': {'pageDelayMs': [0, 0]}}
     shot(pw, 'feed-light', preset=base)
     shot(pw, 'feed-dark', dark=True, preset=base)
     def hover_menu(page):

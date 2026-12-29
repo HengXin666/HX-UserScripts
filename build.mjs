@@ -29,6 +29,7 @@ function bundle({ entry, header }) {
   const parts = order.map((file) => {
     const rel = relative(process.cwd(), file)
     const body = strip(readFileSync(file, 'utf8'))
+    if (/^(export|import)\b/m.test(body)) throw new Error(`${rel}: only single declarations may be exported, and imports must be named`)
     for (const m of body.matchAll(/^(?:async\s+)?(?:function|const|let|class)\s+([A-Za-z_$][\w$]*)/gm)) {
       if (names.has(m[1])) throw new Error(`top-level name ${m[1]} in ${rel} also in ${names.get(m[1])}`)
       names.set(m[1], rel)
