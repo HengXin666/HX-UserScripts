@@ -40,9 +40,10 @@ function isDark() {
   return matchMedia('(prefers-color-scheme: dark)').matches
 }
 
-// One host per page; adoptedStyleSheets are not subject to the page's style-src CSP
-export function mountRoot() {
-  const host = document.createElement('hx-bili-home')
+// A host with its own shadow root; adoptedStyleSheets are not subject to the page's style-src CSP
+// parent null leaves the host detached for the caller to place
+export function mountRoot(tag = 'hx-bili-home', parent = document.documentElement) {
+  const host = document.createElement(tag)
   const root = host.attachShadow({ mode: 'open' })
   const css = TOKENS_CSS + STYLES_CSS
   try {
@@ -62,7 +63,7 @@ export function mountRoot() {
   new MutationObserver(syncTheme).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', syncTheme)
   setTimeout(syncTheme, 1500)
-  document.documentElement.append(host)
+  parent?.append(host)
   return root
 }
 

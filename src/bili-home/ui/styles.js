@@ -1,15 +1,24 @@
-// Component styles on HX-UI tokens; the accent follows BewlyBewly or Bilibili's own brand variable
+// Component styles on HX-UI tokens; inside BewlyBewly the --hx-bili-* slots take Bewly's theme variables, so text follows its light and dark themes
 
 export const STYLES_CSS = `
 :host {
   --hx-bili-accent: var(--bew-theme-color, var(--brand_pink, var(--brand)));
+  --hx-bili-accent-soft: var(--bew-theme-color-20, var(--brand-soft));
+  --hx-bili-fg: var(--bew-text-1, var(--foreground));
+  --hx-bili-fg-2: var(--bew-text-2, var(--muted-foreground));
+  --hx-bili-bg: var(--bew-bg, var(--background));
+  --hx-bili-fill: var(--bew-fill-1, var(--secondary));
+  --hx-bili-border: var(--bew-border-color, var(--border));
+  --hx-bili-on-scrim: var(--primary-foreground);
   --hx-bili-top: 64px;
   all: initial;
   color-scheme: light;
   font: 14px/1.5 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
-  color: var(--foreground);
+  color: var(--hx-bili-fg);
 }
-:host(.hx-dark) { color-scheme: dark; }
+:host(.hx-dark) { color-scheme: dark; --hx-bili-on-scrim: var(--foreground); }
+:host([hidden]) { display: none !important; }
+:host(hx-bili-feed) { display: block; margin-bottom: 24px; }
 * { box-sizing: border-box; }
 button { font: inherit; color: inherit; cursor: pointer; }
 button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--hx-bili-accent); outline-offset: 2px; }
@@ -27,37 +36,44 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .dock-main { height: 44px; padding: 0 16px 0 12px; border-radius: 999px; box-shadow: var(--shadow-float); }
 .dock-main .ring { width: 22px; height: 22px; }
 
-.feed { position: fixed; inset: var(--hx-bili-top) 0 0 0; z-index: 2147482000; overflow-y: auto; overscroll-behavior: contain; background: var(--background);
+.feed { position: fixed; inset: var(--hx-bili-top) 0 0 0; z-index: 2147482000; overflow-y: auto; overscroll-behavior: contain; background: var(--hx-bili-bg);
   opacity: 1; transform: none; transition: opacity var(--dur-base) var(--ease-out), transform var(--dur-base) var(--ease-out); }
 .feed[hidden] { display: block; opacity: 0; transform: translateY(8px); pointer-events: none; visibility: hidden; }
 .bar { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 8px; padding: 12px 24px;
-  background: var(--background); border-bottom: 1px solid var(--border); }
+  background: var(--hx-bili-bg); border-bottom: 1px solid var(--hx-bili-border); }
+.feed.inline { position: static; overflow: visible; background: transparent; }
+.feed.inline .bar { position: static; padding: 0 0 8px; background: transparent; border: 0; }
+.feed.inline .bar h1 { display: none; }
+.feed.inline .status { padding: 0 0 4px; }
+.feed.inline .grid { padding: 12px 0 0; }
 .bar h1 { margin: 0 8px 0 0; font-size: 16px; font-weight: 650; }
 .chip { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 999px; font-size: 12px;
-  background: var(--secondary); color: var(--muted-foreground); }
-.chip.accent { background: var(--brand-soft); color: var(--hx-bili-accent); }
+  background: var(--hx-bili-fill); color: var(--hx-bili-fg-2); }
+.chip.accent { background: var(--hx-bili-accent-soft); color: var(--hx-bili-fg); }
 .spacer { flex: 1; }
-.status { padding: 8px 24px 0; font-size: 12px; color: var(--muted-foreground); }
+.status { padding: 8px 24px 0; font-size: 12px; color: var(--hx-bili-fg-2); }
 
 .grid { display: grid; gap: 20px 16px; padding: 16px 24px 24px; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
 .card { position: relative; display: flex; flex-direction: column; gap: 8px; min-width: 0; animation: hx-in var(--dur-base) var(--ease-out) both; }
-.cover { position: relative; display: block; aspect-ratio: 16 / 10; border-radius: var(--radius); overflow: hidden; background: var(--muted); }
+.cover { position: relative; display: block; aspect-ratio: 16 / 10; border-radius: var(--radius); overflow: hidden; background: var(--hx-bili-fill); }
 .cover img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform var(--dur-slow) var(--ease-out); }
 .card:hover .cover img { transform: scale(1.03); }
-.cover .meta { position: absolute; inset: auto 0 0 0; display: flex; justify-content: space-between; padding: 16px 10px 6px;
-  font-size: 12px; color: var(--primary-foreground); background: linear-gradient(transparent, var(--hx-overlay-bg)); }
+.cover .duration { position: absolute; right: 8px; bottom: 8px; padding: 1px 6px; border-radius: 6px; font-size: 12px;
+  font-variant-numeric: tabular-nums; background: linear-gradient(var(--hx-overlay-bg) 0 0), var(--hx-overlay-bg); color: var(--hx-bili-on-scrim); }
 .title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin: 0; font-size: 14px; font-weight: 550;
-  color: var(--foreground); text-decoration: none; }
+  color: var(--hx-bili-fg); text-decoration: none; }
 .title:hover { color: var(--hx-bili-accent); }
-.sub { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12px; color: var(--muted-foreground); }
+.sub { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12px; color: var(--hx-bili-fg-2); }
+.stats { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 12px; color: var(--hx-bili-fg-2); font-variant-numeric: tabular-nums; }
 .sub a { color: inherit; text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sub a:hover { color: var(--hx-bili-accent); }
 .actions { position: absolute; top: 8px; right: 8px; display: flex; gap: 6px; opacity: 0; transition: opacity var(--dur-fast) var(--ease-out); }
 .card:hover .actions, .card:focus-within .actions { opacity: 1; }
-.actions .btn { height: 28px; width: 28px; padding: 0; justify-content: center; border: 0; background: var(--hx-overlay-bg); color: var(--primary-foreground); }
+.actions .btn { height: 28px; width: 28px; padding: 0; justify-content: center; border: 0;
+  background: linear-gradient(var(--hx-overlay-bg) 0 0), var(--hx-overlay-bg); color: var(--hx-bili-on-scrim); }
 .card.gone { opacity: .45; }
 .card.gone .cover { filter: grayscale(1); }
-.soft { color: var(--warning); }
+.chip.soft { color: var(--hx-bili-fg); box-shadow: inset 0 0 0 1px var(--warning); }
 
 .menu { position: absolute; top: 40px; right: 8px; z-index: 3; min-width: 180px; padding: 6px; border-radius: var(--radius);
   background: var(--popover); color: var(--popover-foreground); border: 1px solid var(--border); box-shadow: var(--shadow-float); }
@@ -65,11 +81,11 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .menu button:hover { background: var(--accent); }
 .menu .label { padding: 4px 10px; font-size: 12px; color: var(--muted-foreground); }
 
-.sentinel { display: flex; justify-content: center; padding: 24px; color: var(--muted-foreground); font-size: 13px; }
-.skeleton { aspect-ratio: 16 / 10; border-radius: var(--radius); background: var(--muted); animation: hx-pulse 1.2s var(--ease-in-out) infinite alternate; }
+.sentinel { display: flex; justify-content: center; padding: 24px; color: var(--hx-bili-fg-2); font-size: 13px; }
+.skeleton { aspect-ratio: 16 / 10; border-radius: var(--radius); background: var(--hx-bili-fill); animation: hx-pulse 1.2s var(--ease-in-out) infinite alternate; }
 
 .panel { position: fixed; top: var(--hx-bili-top); right: 0; bottom: 0; z-index: 2147482500; width: min(420px, 100vw); overflow-y: auto;
-  padding: 20px; background: var(--card); border-left: 1px solid var(--border); box-shadow: var(--shadow-float);
+  padding: 20px; background: var(--card); color: var(--card-foreground); border-left: 1px solid var(--border); box-shadow: var(--shadow-float);
   transition: transform var(--dur-base) var(--ease-out); }
 .panel[hidden] { display: block; transform: translateX(105%); visibility: hidden; }
 .panel h2 { margin: 20px 0 8px; font-size: 13px; font-weight: 650; color: var(--muted-foreground); }
@@ -86,7 +102,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   backdrop-filter: blur(12px); animation: hx-fade var(--dur-base) var(--ease-out) both; }
 .lock.below-bar { inset: var(--hx-bili-top) 0 0 0; }
 .lock .box { width: min(420px, 92vw); padding: 28px; border-radius: calc(var(--radius) + 4px); text-align: center;
-  background: var(--card); box-shadow: var(--shadow-float); }
+  background: var(--card); color: var(--card-foreground); box-shadow: var(--shadow-float); }
 .lock .big { margin: 12px 0; font-size: 40px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--hx-bili-accent); }
 .lock p { margin: 4px 0 16px; color: var(--muted-foreground); }
 

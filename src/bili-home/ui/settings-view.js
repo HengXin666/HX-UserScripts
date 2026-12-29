@@ -57,12 +57,13 @@ export function createSettingsView(root, { onFeedChange, usageText }) {
       ? `已授权 (UID ${auth.mid}), 到 ${new Date(auth.expiresAt).toLocaleDateString()} 过期`
       : saved
         ? '授权已过期或与当前登录账号不一致'
-        : '未授权: App 推荐只能拿游客内容, 不感兴趣也传不回去'
+        : '未授权: 选 App 推荐时会用当前网页登录自动换取'
     const btn = h('button', { class: 'btn primary' }, auth ? '重新授权' : '一键授权')
     btn.addEventListener('click', async () => {
       btn.disabled = true
       try {
         write('auth', await authorize())
+        remove('authOff')
         toast(root, '授权成功, 已切到账号推荐')
         onFeedChange()
       } catch (err) {
@@ -76,9 +77,18 @@ export function createSettingsView(root, { onFeedChange, usageText }) {
         'div',
         { class: 'row' },
         btn,
-        saved && h('button', { class: 'btn ghost danger', onclick: () => (remove('auth'), onFeedChange(), render()) }, '撤销授权'),
+        saved &&
+          h(
+            'button',
+            { class: 'btn ghost danger', onclick: () => (remove('auth'), write('authOff', true), onFeedChange(), render()) },
+            '撤销授权',
+          ),
       ),
-      h('p', { class: 'hint' }, '用网页登录态确认一个 TV 登录码换取 access_key, 不用扫码; B 站账号安全页会多一条 TV 端登录记录'),
+      h(
+        'p',
+        { class: 'hint' },
+        '用网页登录态确认一个 TV 登录码换取 access_key, 不用扫码也不用点; B 站账号安全页会多一条 TV 端登录记录. BewlyBewly 的授权存在扩展自己的存储里, 油猴脚本读不到; 撤销后不再自动换取',
+      ),
     ]
   }
 
@@ -137,7 +147,7 @@ export function createSettingsView(root, { onFeedChange, usageText }) {
       ),
       h('h2', {}, '推荐源'),
       h('label', { class: 'row' }, h('span', {}, '来源'), source),
-      h('p', { class: 'hint' }, '默认网页推荐 (首页同款, 不感兴趣与不想看此 UP 直接回给 B 站); App 推荐可选, 要先授权'),
+      h('p', { class: 'hint' }, '默认网页推荐 (首页同款, 用页面自己的登录 cookie, 不感兴趣与不想看此 UP 直接回给 B 站); App 推荐可选'),
       ...authSection(),
       h('h2', {}, '过滤与补位'),
       ...cfgField('每批至少', 'minBatch', '过滤后不够就继续拉, 还不够就用软规则 (看过, 反复推过, 时长) 淘汰的补上'),

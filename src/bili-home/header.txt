@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         HX B站首页推荐
 // @namespace    https://github.com/HengXin666/HX-UserScripts
-// @version      1.0.0
-// @description  首页换成自取的 App 推荐流: 过滤后补位不清空, 不感兴趣与拉黑真回到 B 站, 全站记录观看, 防沉迷; 适配 BewlyBewly 与原版首页
+// @version      1.1.0
+// @description  首页换成自取的推荐流: 过滤后补位不清空, 不感兴趣与拉黑真回到 B 站, 全站记录观看, 防沉迷; 在 BewlyBewly 里是首页的一个标签, 原版首页用覆盖层
 // @author       Heng_Xin
 // @match        https://*.bilibili.com/*
 // @run-at       document-idle
@@ -12,6 +12,7 @@
 // @grant        GM_listValues
 // @grant        GM_addValueChangeListener
 // @grant        GM_xmlhttpRequest
+// @grant        unsafeWindow
 // @grant        GM_registerMenuCommand
 // @connect      app.bilibili.com
 // @connect      passport.bilibili.com

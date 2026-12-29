@@ -1,7 +1,7 @@
 // User actions that change both the account and local memory; each returns an undo
 
 import { read, updateMap, write } from '../core/store.js'
-import { authUsable, newBuvid, sendDislike, sendWebDislike, setBlocked } from '../bili/account.js'
+import { authUsable, authorize, newBuvid, sendDislike, sendWebDislike, setBlocked } from '../bili/account.js'
 import { webMid } from '../bili/http.js'
 
 export function buvid() {
@@ -16,6 +16,23 @@ export function buvid() {
 export function usableAuth() {
   const auth = read('auth', null)
   return authUsable(auth) ? auth : null
+}
+
+const AUTH_RETRY_MS = 86400000
+
+// App recommendations take the web login as-is: confirm a TV login code with the page's cookies, no QR, no click
+// BewlyBewly's own access_key lives in its extension storage, which userscripts cannot read
+export async function autoAuth(now = Date.now()) {
+  const auth = usableAuth()
+  if (auth || !webMid() || read('authOff', false)) return auth
+  if (now - read('authTriedAt', 0) < AUTH_RETRY_MS) return null
+  write('authTriedAt', now)
+  try {
+    write('auth', await authorize(now))
+  } catch (err) {
+    console.warn('[hx-bili] 自动换取 App 授权失败', err)
+  }
+  return usableAuth()
 }
 
 export const WEB_REASONS = [

@@ -1,10 +1,11 @@
-// The HX 推荐 overlay: owns its own grid, so filtering never empties someone else's page
+// The HX 推荐 feed: its own grid, so filtering never empties someone else's page; a Bewly tab or a full-page overlay
 
 import { RULES, makeContext } from '../core/rules.js'
 import { createFeedEngine } from '../core/feed-engine.js'
 import { read, settings } from '../core/store.js'
-import { createAppSource, createFallbackSource, createWebSource } from '../bili/feed-source.js'
-import { WEB_REASONS, block, buvid, dislike, noteImpressions, usableAuth } from '../runtime/actions.js'
+import { count, duration, timeSince } from '../core/format.js'
+import { createAppSource, createFallbackSource, createWebSource, webLogin } from '../bili/feed-source.js'
+import { WEB_REASONS, autoAuth, block, buvid, dislike, noteImpressions } from '../runtime/actions.js'
 import { h, icon, toast } from './dom.js'
 
 const LABELS = Object.fromEntries(RULES.map((r) => [r.id, r.label]))
@@ -14,14 +15,36 @@ function recentlyWatched(history, days) {
   return Object.keys(history).filter((bvid) => (history[bvid].at || 0) >= since)
 }
 
-function chooseSource(cfg) {
-  const auth = usableAuth()
-  if (cfg.source === 'web' || (cfg.source === 'auto' && !auth)) return { fetchPage: createWebSource(), label: '网页推荐' }
-  const fetchPage = createAppSource({ accessKey: auth?.accessKey || '', mid: auth?.mid || '', buvid: buvid() })
-  return { fetchPage, label: auth ? 'App 推荐 · 账号' : 'App 推荐 · 游客' }
+// Picks the source on the first page, after the App authorization (if any) is in place; the label names the account in use
+function chooseSource(cfg, setLabel) {
+  let fetchPage = null
+  return async () => {
+    if (!fetchPage) {
+      const auth = cfg.source === 'web' ? null : await autoAuth()
+      if (cfg.source === 'web' || (cfg.source === 'auto' && !auth)) {
+        fetchPage = createWebSource()
+        const page = await fetchPage()
+        const login = await webLogin().catch(() => '')
+        setLabel(login ? `网页推荐 · ${login}` : '网页推荐 · 未登录')
+        return page
+      }
+      fetchPage = createAppSource({ accessKey: auth?.accessKey || '', mid: auth?.mid || '', buvid: buvid() })
+      setLabel(auth ? `App 推荐 · UID ${auth.mid}` : 'App 推荐 · 游客')
+    }
+    return fetchPage()
+  }
 }
 
-export function createFeedView(root, { openSettings, ready }) {
+function stats(item) {
+  const since = item.pubdate ? timeSince(item.pubdate * 1000) : item.since
+  return [
+    item.views !== '' && h('span', {}, `${count(item.views)}播放`),
+    item.danmaku !== '' && h('span', {}, `${count(item.danmaku)}弹幕`),
+    since && h('time', item.pubdate ? { datetime: new Date(item.pubdate * 1000).toISOString() } : {}, since),
+  ].filter(Boolean)
+}
+
+export function createFeedView(root, { openSettings, ready, inline = false }) {
   let engine
   let shown
   let loading = false
@@ -35,7 +58,7 @@ export function createFeedView(root, { openSettings, ready }) {
   const sentinel = h('div', { class: 'sentinel' })
   const panel = h(
     'section',
-    { class: 'feed', hidden: true, 'aria-label': 'HX 推荐' },
+    { class: inline ? 'feed inline' : 'feed', hidden: true, 'aria-label': 'HX 推荐' },
     h(
       'div',
       { class: 'bar' },
@@ -44,7 +67,8 @@ export function createFeedView(root, { openSettings, ready }) {
       h('span', { class: 'spacer' }),
       h('button', { class: 'btn ghost', onclick: () => refresh(), title: '换一批' }, icon('refresh'), '换一批'),
       h('button', { class: 'btn ghost icon-btn', onclick: () => openSettings(), title: '设置', 'aria-label': '设置' }, icon('gear')),
-      h('button', { class: 'btn ghost icon-btn', onclick: () => close(), title: '收起, 回到原首页', 'aria-label': '收起' }, icon('x')),
+      !inline &&
+        h('button', { class: 'btn ghost icon-btn', onclick: () => close(), title: '收起, 回到原首页', 'aria-label': '收起' }, icon('x')),
     ),
     status,
     grid,
@@ -53,7 +77,7 @@ export function createFeedView(root, { openSettings, ready }) {
   root.append(panel)
 
   new IntersectionObserver((entries) => entries.some((e) => e.isIntersecting) && !failed && loadMore(), {
-    root: panel,
+    root: inline ? null : panel,
     rootMargin: '600px',
   }).observe(sentinel)
   sentinel.addEventListener('click', () => failed && ((failed = false), loadMore()))
@@ -71,13 +95,12 @@ export function createFeedView(root, { openSettings, ready }) {
 
   function refresh() {
     const cfg = settings()
-    const src = chooseSource(cfg)
-    chip.textContent = src.label
+    chip.textContent = cfg.source === 'web' ? '网页推荐' : 'App 推荐'
     shown = new Set()
     refilled = 0
     const [lo, hi] = cfg.pageDelayMs
     engine = createFeedEngine({
-      fetchPage: src.fetchPage,
+      fetchPage: chooseSource(cfg, (label) => (chip.textContent = label)),
       fallbackPage: createFallbackSource(),
       context,
       minBatch: cfg.minBatch,
@@ -144,7 +167,6 @@ export function createFeedView(root, { openSettings, ready }) {
 
   function card(item) {
     const target = settings().openInNewTab ? '_blank' : '_self'
-    const dur = item.duration ? `${Math.floor(item.duration / 60)}:${String(item.duration % 60).padStart(2, '0')}` : ''
     const el = h(
       'article',
       { class: 'card', 'data-id': item.id, 'data-mid': item.owner.mid },
@@ -152,7 +174,7 @@ export function createFeedView(root, { openSettings, ready }) {
         'a',
         { class: 'cover', href: item.url, target, rel: 'noopener', tabindex: -1 },
         h('img', { src: `${item.cover}@480w_300h_1c.webp`, alt: '', loading: 'lazy' }),
-        h('span', { class: 'meta' }, h('span', {}, item.views), h('span', {}, dur)),
+        item.duration > 0 && h('span', { class: 'duration' }, duration(item.duration)),
       ),
       h('a', { class: 'title', href: item.url, target, rel: 'noopener', title: item.title }, item.title),
       h(
@@ -163,6 +185,7 @@ export function createFeedView(root, { openSettings, ready }) {
         item.fallback && h('span', { class: 'chip soft', title: '过滤过狠, 用热门补位' }, '热门补位'),
         h('a', { href: `https://space.bilibili.com/${item.owner.mid}`, target: '_blank', rel: 'noopener' }, item.owner.name),
       ),
+      h('div', { class: 'stats' }, stats(item)),
     )
     const actions = h(
       'div',
