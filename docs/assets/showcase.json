@@ -1,0 +1,178 @@
+{
+  "repo": "HengXin666/HX-UserScripts",
+  "identity": {
+    "verb": "抖着筛子把首页推荐过一遍, 拉黑的和不感兴趣的漏下去, 留下的一张不少地码进网格",
+    "pose_key": "sift-video-cards-through-sieve-into-full-grid",
+    "motif": "stream",
+    "layout": "portrait",
+    "why": "B 站首页脚本是这里最重的脚本: 推荐卡片像流一样过来 (stream), B 站粉做主色, 圆形头像里她在筛推荐, 贴纸抱着沙漏喊暂停对应防沉迷"
+  },
+  "palette": {
+    "bg": "#120b10",
+    "card": "#1d141b",
+    "line": "#36262f",
+    "fg": "#f8eef4",
+    "mute": "#bca8b4",
+    "a1": "#fb7299",
+    "a2": "#00aeec",
+    "a3": "#bc8cff"
+  },
+  "sticker": "docs/assets/art/sticker.png",
+  "hero": {
+    "layout": "portrait",
+    "motif": "stream",
+    "art": "docs/assets/art/hero-art.jpg",
+    "kicker": "USERSCRIPTS · TAMPERMONKEY",
+    "title": "HX-UserScripts",
+    "tagline": "自用油猴脚本: B 站首页推荐重做, GitHub 图片本页放大",
+    "slogan": "补位不清空 · 反馈是真的 · 到点就锁",
+    "chips": [
+      "bili-home v1.0.0",
+      "Tampermonkey",
+      "BewlyBewly 适配",
+      "HX-UI 令牌"
+    ],
+    "motif_opacity": 0.2
+  },
+  "metrics_label": "B 站首页脚本的几个数",
+  "metrics": [
+    {
+      "value": "12 条",
+      "label": "每批至少, 过滤再狠也补满"
+    },
+    {
+      "value": "6 页",
+      "label": "每批最多后台翻页, 再不够用热门补"
+    },
+    {
+      "value": "44 项",
+      "label": "27 个单测 + 17 项 jsdom 冒烟"
+    },
+    {
+      "value": "04:00",
+      "label": "防沉迷每天重置, 放宽次日生效"
+    }
+  ],
+  "metrics_sticker": true,
+  "features": {
+    "label": "B 站首页推荐 (bili-home) 特性",
+    "cols": 2,
+    "items": [
+      {
+        "icon": "filter",
+        "title": "过滤在数据层, 不删卡片",
+        "sub": "FeedEngine · minBatch",
+        "points": [
+          "一批凑够才交付, 不够用软规则淘汰的补位",
+          "热门, 排行, Bewly 其他 Tab 一律不碰"
+        ]
+      },
+      {
+        "icon": "play",
+        "title": "首页推荐, 可选 App 推荐",
+        "sub": "wbi/index/top/feed/rcmd · V8",
+        "points": [
+          "带上一批 last_showlist, 翻页 brush 递增",
+          "App 推荐要授权, 只做可选"
+        ]
+      },
+      {
+        "icon": "heart",
+        "title": "反馈是真的",
+        "sub": "feedback/dislike · relation/modify",
+        "points": [
+          "不感兴趣 reason 1, 不想看此 UP reason 4",
+          "接口成功再移除, 都能撤销"
+        ]
+      },
+      {
+        "icon": "eye",
+        "title": "全站记录",
+        "sub": "*.bilibili.com",
+        "points": [
+          "视频页记观看, 定时同步官方历史和黑名单",
+          "关掉 Bewly 或不在首页也照记"
+        ]
+      },
+      {
+        "icon": "stopwatch",
+        "title": "防沉迷",
+        "sub": "每日上限 · 连续上限 · 04:00 重置",
+        "points": [
+          "用完锁首页推荐, 搜索照常; 连续用满全屏锁",
+          "放宽设置次日生效, 多开不重复计时"
+        ]
+      },
+      {
+        "icon": "layers",
+        "title": "HX-UI 令牌",
+        "sub": "shadow DOM · adoptedStyleSheets",
+        "points": [
+          "跟随 BewlyBewly 主题色与暗色",
+          "减弱动效下直接到终态"
+        ]
+      }
+    ]
+  },
+  "flow": {
+    "label": "bili-home 一批推荐的路径: 拉流, 判定, 补位, 展示, 反馈回 B 站",
+    "style": "pipeline",
+    "nodes": [
+      {
+        "title": "推荐源",
+        "sub": "首页推荐 · App 可选"
+      },
+      {
+        "title": "规则表",
+        "sub": "硬规则 · 软规则"
+      },
+      {
+        "title": "补位",
+        "sub": "翻页 · 软规则 · 热门"
+      },
+      {
+        "title": "HX 推荐",
+        "sub": "自己的网格"
+      },
+      {
+        "title": "反馈",
+        "sub": "不感兴趣 · 拉黑"
+      }
+    ]
+  },
+  "terminal": {
+    "label": "CI 里跑的两组测试的真实输出: jsdom 加载构建出的单文件脚本, 以及纯逻辑单测",
+    "title": "HX-UserScripts · 测试",
+    "columns": 2,
+    "blocks": [
+      {
+        "cmd": "node test/bili-home/bundle.smoke.cjs scripts/bili-home.user.js",
+        "out": [
+          "PASS home renders one filled batch cards=16",
+          "PASS web feed request is WBI signed with V8 params",
+          "PASS 不感兴趣 posts web feedback/dislike reason 1",
+          "PASS 不想看此 UP posts reason 4 and relation/modify act=5",
+          "PASS over-strict filters fall back to 热门",
+          "PASS popular page has no HX feed",
+          "PASS used-up day locks home recommendations below the top bar",
+          "PASS used-up day does not lock video pages",
+          "PASS continuous limit shows full-screen break"
+        ]
+      },
+      {
+        "cmd": "node --test --test-reporter=spec 'test/**/*.test.mjs'",
+        "out": [
+          "✔ never returns an empty batch when only soft rules reject everything (2.748269ms)",
+          "✔ when the page budget runs out, a fixed list tops the batch up and is marked (5.939994ms)",
+          "✔ the day rolls over at 04:00, not midnight (0.11495ms)",
+          "✔ fixed lists like 热门 and 排行 are never filtered but still recorded (1.324231ms)",
+          "✔ a looser limit waits until 04:00 next day (1.74712ms)",
+          "✔ WBI signature matches the bilibili-API-collect example (0.831378ms)",
+          "ℹ tests 27",
+          "ℹ pass 27",
+          "ℹ fail 0"
+        ]
+      }
+    ]
+  }
+}
